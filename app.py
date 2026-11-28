@@ -1,5 +1,6 @@
 """Flask web server for Two-Sets-of-3 (6-card Family Rummy) with Computer Players."""
 
+import copy
 import json
 import os
 import random
@@ -11,6 +12,7 @@ from flask import Flask, jsonify, render_template, request
 from bots import BOT_OPTIONS, BOT_STARTING_ELO, MODELS_DIR, choose_bot_for_elo, create_bot
 from bots.heuristic import get_next_player_hints, get_unseen_mask, score_hand
 from game import FamilyStore, GameEngine, TrajectoryLogger
+from game.analyzer import analyze_completed_deal
 from game.rules import card_label, card_to_id, id_to_card, sort_cards
 from scripts.evaluate import compute_luck_adjusted_stats, play_match
 
@@ -35,6 +37,7 @@ bot_counter = 0
 bot_worker_running = False
 bot_speed_key = 'normal'
 last_bot_thought = ''
+last_deal_analysis = None
 
 
 def get_client_ip():
@@ -458,6 +461,7 @@ def remove_bot_route():
 @app.route('/quick_play', methods=['POST'])
 def quick_play_route():
   """One-click solo mode: joins you, adds the chosen computer player, and starts."""
+  global last_bot_thought, last_deal_analysis
   ip = get_client_ip()
   body = get_json_body()
   raw_name = body.get('name', '')
@@ -476,6 +480,8 @@ def quick_play_route():
       bot_res = _add_bot_locked(bot_key)
       if not bot_res['ok']:
         return jsonify(bot_res)
+    last_bot_thought = ''
+    last_deal_analysis = None
     ok = engine.start_match()
 
   if ok:
@@ -496,9 +502,10 @@ def bot_speed_route():
 
 @app.route('/start', methods=['POST'])
 def start_route():
-  global last_bot_thought
+  global last_bot_thought, last_deal_analysis
   with game_lock:
     last_bot_thought = ''
+    last_deal_analysis = None
     ok = engine.start_match()
   if ok:
     schedule_bot_turn_if_needed()
@@ -507,9 +514,10 @@ def start_route():
 
 @app.route('/rematch', methods=['POST'])
 def rematch_route():
-  global last_bot_thought
+  global last_bot_thought, last_deal_analysis
   with game_lock:
     last_bot_thought = ''
+    last_deal_analysis = None
     ok = engine.rematch()
   if ok:
     schedule_bot_turn_if_needed()
@@ -518,12 +526,71 @@ def rematch_route():
 
 @app.route('/restart', methods=['POST'])
 def restart_route():
-  global last_bot_thought
+  global last_bot_thought, last_deal_analysis
   with game_lock:
     engine.reset_lobby()
     bot_policies.clear()
     last_bot_thought = ''
+    last_deal_analysis = None
   return jsonify({'ok': True})
+
+
+@app.route('/api/analyze_deal', methods=['POST'])
+def api_analyze_deal():
+  """Replays the just-finished deal with strong bots in all seats (Luck vs Skill!).
+
+  STRICT FAIRNESS GUARD: Only runs once engine.winner is not None! Computes
+  per-player starting-hand win %, exact-deck bot replay wins, Skill Alpha, and
+  updates Luck-Adjusted Skill Elo in family.json (idempotent per game_id).
+  """
+  global last_deal_analysis
+  with game_lock:
+    if not engine.started or engine.winner is None:
+      return jsonify({
+          'ok': False,
+          'error': 'Finish the game first to analyze the deal with bots!',
+      })
+    if (
+        last_deal_analysis is not None
+        and last_deal_analysis.get('game_id') == engine.game_id
+    ):
+      return jsonify({'ok': True, 'analysis': last_deal_analysis})
+
+    game_id = engine.game_id
+    players = copy.deepcopy(engine.players)
+    init_hands = copy.deepcopy(engine.initial_hands)
+    init_deck = copy.deepcopy(engine.initial_deck)
+    init_shown = copy.deepcopy(engine.initial_shown)
+    winner_idx = engine.winner_idx
+
+  report = analyze_completed_deal(
+      players=players,
+      initial_hands=init_hands,
+      initial_deck=init_deck,
+      initial_shown=init_shown,
+      winner_idx=winner_idx,
+      num_shuffles=24,
+      seed=abs(hash(game_id)) % 1000000,
+  )
+  report['game_id'] = game_id
+
+  with game_lock:
+    if engine.game_id != game_id or engine.winner is None:
+      return jsonify({'ok': True, 'analysis': report})
+    skill_deltas = family_store.record_deal_analysis(
+        game_id, players, winner_idx, report['expected_win_probs']
+    )
+    players_db = family_store.data.get('players', {})
+    for rep in report['players']:
+      name = rep['name']
+      prof = players_db.get(name, {})
+      rep['skill_elo'] = round(
+          float(prof.get('skill_elo', prof.get('elo', 1000.0))), 1
+      )
+      rep['skill_elo_delta'] = skill_deltas.get(name, 0.0)
+    last_deal_analysis = report
+
+  return jsonify({'ok': True, 'analysis': report})
 
 
 @app.route('/state')
@@ -544,6 +611,15 @@ def get_state():
     state['is_bot_arena'] = is_bot_arena
     state['bot_thought'] = (
         last_bot_thought if (is_bot_arena or engine.winner is not None) else ''
+    )
+    state['deal_analysis'] = (
+        last_deal_analysis
+        if (
+            engine.winner is not None
+            and last_deal_analysis is not None
+            and last_deal_analysis.get('game_id') == engine.game_id
+        )
+        else None
     )
     if is_bot_arena:
       state['arena_hands'] = [

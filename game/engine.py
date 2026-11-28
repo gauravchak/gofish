@@ -50,6 +50,9 @@ class GameEngine:
     self.hands = []
     self.deck = []
     self.shown = []
+    self.initial_hands = []
+    self.initial_deck = []
+    self.initial_shown = []
     self.turn = 0
     self.turn_number = 0
     self.step_count = 0
@@ -148,6 +151,11 @@ class GameEngine:
         [self.deck.pop() for _ in range(6)] for _ in range(self.num_players)
     ]
     self.shown = [self.deck.pop()]
+    # Private snapshot of the starting deal — ONLY used after game over for
+    # Post-Game Luck-vs-Skill bot replays (never exposed during active play!).
+    self.initial_hands = copy.deepcopy(self.hands)
+    self.initial_deck = copy.deepcopy(self.deck)
+    self.initial_shown = copy.deepcopy(self.shown)
     self.turn = 0
     self.turn_number = 0
     self.step_count = 0
@@ -497,6 +505,7 @@ class GameEngine:
 
     return {
         'started': self.started,
+        'game_id': self.game_id,
         'joined_count': len(self.players),
         'player_names': [p['name'] for p in self.players],
         'players': [

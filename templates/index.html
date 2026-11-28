@@ -44,6 +44,15 @@
     .speed-btn { font-size: 12px; padding: 5px 10px; background: rgba(255,255,255,0.16); color: white; }
     .speed-btn-active { background: #e9c46a; color: black; }
     .arena-hand { margin: 8px 0; padding: 8px; background: rgba(255,255,255,0.08); border-radius: 10px; }
+    .analysis-box { margin: 12px 0; padding: 14px; background: rgba(0,0,0,0.32); border: 1px solid rgba(255,209,102,0.45); border-radius: 12px; text-align: left; }
+    .analysis-head { font-size: 16px; font-weight: bold; color: #ffd166; text-align: center; margin-bottom: 4px; }
+    .analysis-sub { font-size: 12px; color: #a8dadc; text-align: center; margin-bottom: 10px; }
+    .analysis-player { background: rgba(255,255,255,0.08); border-radius: 10px; padding: 10px; margin: 8px 0; }
+    .analysis-row { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; }
+    .prob-track { background: rgba(255,255,255,0.14); height: 12px; border-radius: 6px; overflow: hidden; margin: 6px 0; }
+    .prob-fill { height: 100%; background: linear-gradient(90deg, #2a9d8f, #ffd166); border-radius: 6px; }
+    .verdict-pill { display: inline-block; padding: 2px 8px; border-radius: 12px; font-size: 12px; font-weight: bold; background: rgba(255,209,102,0.2); color: #ffd166; }
+    .card-xs { font-size: 14px; padding: 5px 6px; margin: 2px; min-width: 22px; cursor: default; border-radius: 6px; }
   </style>
 </head>
 <body>
@@ -78,13 +87,16 @@
 
   <!-- LOCAL FAMILY & BOT LEADERBOARD (Stored in gitignored family.json) -->
   <div id="leaderboardBox" class="box" style="display: none;">
-    <h3 style="margin: 0 0 6px 0;">🏆 Elo Leaderboard</h3>
+    <h3 style="margin: 0 0 4px 0;">🏆 Elo Leaderboard</h3>
+    <div style="font-size: 12px; color: #a8dadc; margin-bottom: 6px;">Skill Elo adjusts for deal luck whenever you click <em>Was It Luck or Skill?</em> after a match!</div>
     <table class="elo-table">
       <thead>
         <tr>
           <th>#</th>
           <th>Player</th>
-          <th class="num">Elo</th>
+          <th class="num">Skill Elo</th>
+          <th class="num">Raw Elo</th>
+          <th class="num">Avg Alpha</th>
           <th class="num">W-L-D</th>
         </tr>
       </thead>
@@ -112,8 +124,10 @@
       </div>
       <div id="eloBanner" class="elo-banner" style="display: none;"></div>
       <div id="rematchBox" style="display: none; margin: 10px 0;">
+        <button id="analyzeDealBtn" class="btn-blue" onclick="analyzeCurrentDeal()">🔮 Was It Luck or Skill? (Replay Deal with Bots)</button>
         <button class="btn-gold" onclick="post('/rematch')">Play Again (Same Players)</button>
       </div>
+      <div id="dealAnalysisBox" class="analysis-box" style="display: none;"></div>
 
       <div style="margin: 20px 0;">
         <div class="card deck" onclick="post('/draw', {source: 'T'})">
@@ -266,10 +280,17 @@
       body.innerHTML = '';
       entries.forEach((entry, idx) => {
         const tr = document.createElement('tr');
+        const skillElo = entry.skill_elo !== undefined ? entry.skill_elo : entry.elo;
+        const alphaStr = (entry.avg_skill_alpha_pct !== null && entry.avg_skill_alpha_pct !== undefined)
+          ? `${entry.avg_skill_alpha_pct >= 0 ? '+' : ''}${entry.avg_skill_alpha_pct}%`
+          : '—';
+        const alphaCls = (entry.avg_skill_alpha_pct > 0) ? 'num delta-up' : (entry.avg_skill_alpha_pct < 0 ? 'num delta-down' : 'num');
         const cells = [
           {text: String(idx + 1), cls: ''},
           {text: (entry.is_bot ? '🤖 ' : '🧑 ') + entry.name, cls: ''},
+          {text: String(Math.round(skillElo)), cls: 'num'},
           {text: String(Math.round(entry.elo)), cls: 'num'},
+          {text: alphaStr, cls: alphaCls},
           {text: `${entry.wins}-${entry.losses}-${entry.draws}`, cls: 'num'},
         ];
         cells.forEach((c) => {
@@ -280,6 +301,144 @@
         });
         body.appendChild(tr);
       });
+    }
+
+    let isAnalyzingDeal = false;
+    let lastRenderedAnalysisId = '';
+
+    async function analyzeCurrentDeal() {
+      if (isAnalyzingDeal) return;
+      const btn = document.getElementById('analyzeDealBtn');
+      isAnalyzingDeal = true;
+      if (btn) {
+        btn.disabled = true;
+        btn.innerText = '⏳ Replaying deal with bots...';
+      }
+      try {
+        const res = await fetch('/api/analyze_deal' + queryStr, {method: 'POST'});
+        const result = await res.json();
+        if (result.ok && result.analysis) {
+          renderDealAnalysis(result.analysis);
+        } else if (result.error) {
+          document.getElementById('actionHint').innerText = result.error;
+        }
+      } finally {
+        isAnalyzingDeal = false;
+        if (btn) {
+          btn.disabled = false;
+          btn.innerText = '🔮 Was It Luck or Skill? (Replay Deal with Bots)';
+        }
+      }
+      refresh();
+    }
+
+    function renderDealAnalysis(analysis) {
+      const box = document.getElementById('dealAnalysisBox');
+      const btn = document.getElementById('analyzeDealBtn');
+      if (!analysis) {
+        box.style.display = 'none';
+        box.innerHTML = '';
+        lastRenderedAnalysisId = '';
+        if (btn && !isAnalyzingDeal) btn.style.display = 'inline-block';
+        return;
+      }
+      if (btn) btn.style.display = 'none';
+      if (lastRenderedAnalysisId === analysis.game_id && box.style.display === 'block') {
+        return;
+      }
+      lastRenderedAnalysisId = analysis.game_id || 'done';
+      box.style.display = 'block';
+      box.innerHTML = '';
+
+      const head = document.createElement('div');
+      head.className = 'analysis-head';
+      head.innerText = analysis.headline;
+      box.appendChild(head);
+
+      const sub = document.createElement('div');
+      sub.className = 'analysis-sub';
+      sub.innerText =
+        `Replayed exact starting hands across ${analysis.num_shuffles} shuffled decks + ` +
+        `${analysis.panel_size} strong exact-deck bots (Starting Shown: ${analysis.starting_shown})`;
+      box.appendChild(sub);
+
+      (analysis.players || []).forEach((p) => {
+        const card = document.createElement('div');
+        card.className = 'analysis-player';
+
+        const top = document.createElement('div');
+        top.className = 'analysis-row';
+        const nm = document.createElement('strong');
+        nm.innerText = `${p.won ? '🏆 ' : ''}${p.is_bot ? '🤖 ' : '🧑 '}${p.name}`;
+        const pill = document.createElement('span');
+        pill.className = 'verdict-pill';
+        pill.innerText = p.verdict;
+        top.appendChild(nm);
+        top.appendChild(pill);
+        card.appendChild(top);
+
+        const track = document.createElement('div');
+        track.className = 'prob-track';
+        const fill = document.createElement('div');
+        fill.className = 'prob-fill';
+        fill.style.width = Math.max(3, Math.min(100, p.expected_win_pct)) + '%';
+        track.appendChild(fill);
+        card.appendChild(track);
+
+        const stats = document.createElement('div');
+        stats.style.fontSize = '13px';
+        stats.style.color = '#d8f3dc';
+        const alphaSign = p.skill_alpha_pct >= 0 ? '+' : '';
+        const alphaCls = p.skill_alpha_pct >= 0 ? 'delta-up' : 'delta-down';
+        stats.innerHTML =
+          `Bot Deal Win Prob: <strong>${p.expected_win_pct.toFixed(0)}%</strong> ` +
+          `(Hand Luck ${p.hand_win_pct.toFixed(0)}% · Exact-Deck Bots ${p.exact_deck_wins}/${p.exact_deck_total}) · ` +
+          `Skill Alpha: <span class="${alphaCls}">${alphaSign}${p.skill_alpha_pct.toFixed(0)}%</span>`;
+        if (p.skill_elo !== undefined) {
+          const dSign = p.skill_elo_delta >= 0 ? '+' : '';
+          const dCls = p.skill_elo_delta >= 0 ? 'delta-up' : 'delta-down';
+          stats.innerHTML +=
+            ` · Skill Elo: <strong>${Math.round(p.skill_elo)}</strong> (<span class="${dCls}">${dSign}${p.skill_elo_delta}</span>)`;
+        }
+        card.appendChild(stats);
+
+        const detail = document.createElement('div');
+        detail.style.fontSize = '12px';
+        detail.style.color = '#a8dadc';
+        detail.style.marginTop = '3px';
+        detail.innerText = p.verdict_detail;
+        card.appendChild(detail);
+
+        if (p.starting_hand && p.starting_hand.length) {
+          const handRow = document.createElement('div');
+          handRow.style.marginTop = '6px';
+          const lbl = document.createElement('span');
+          lbl.style.fontSize = '12px';
+          lbl.style.color = '#a8dadc';
+          lbl.innerText = 'Starting cards: ';
+          handRow.appendChild(lbl);
+          p.starting_hand.forEach((cLbl) => {
+            const c = document.createElement('span');
+            c.className = 'card card-xs ' + colorClass(cLbl);
+            c.innerText = cLbl;
+            handRow.appendChild(c);
+          });
+          card.appendChild(handRow);
+        }
+        box.appendChild(card);
+      });
+
+      if (analysis.panel_results && analysis.panel_results.length) {
+        const foot = document.createElement('div');
+        foot.style.fontSize = '12px';
+        foot.style.color = '#a8dadc';
+        foot.style.marginTop = '8px';
+        foot.style.textAlign = 'center';
+        foot.innerText =
+          'Exact-deck bot winners: ' +
+          analysis.panel_results.map((r) => `${r.bot} → ${r.winner}`).join(' · ');
+        box.appendChild(foot);
+      }
     }
 
     function renderEloBanner(updates) {
@@ -494,6 +653,7 @@
 
       rematchBox.style.display = data.winner ? 'block' : 'none';
       renderEloBanner(data.elo_updates);
+      renderDealAnalysis(data.winner ? data.deal_analysis : null);
 
       if (data.winner === 'Draw') {
         statusEl.innerText = "🤝 Draw Game";

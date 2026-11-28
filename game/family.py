@@ -50,6 +50,7 @@ class FamilyStore:
         'initial_elo': self.initial_elo,
         'players': {},
         'recent_results': [],
+        'analyzed_games': {},
     }
 
   def _load(self):
@@ -64,6 +65,7 @@ class FamilyStore:
       loaded.setdefault('initial_elo', self.initial_elo)
       loaded.setdefault('players', {})
       loaded.setdefault('recent_results', [])
+      loaded.setdefault('analyzed_games', {})
       return loaded
     except (OSError, json.JSONDecodeError):
       return self._empty_data()
@@ -115,6 +117,9 @@ class FamilyStore:
           'name': canonical,
           'type': player_type,
           'elo': round(starting_elo, 1),
+          'skill_elo': round(starting_elo, 1),
+          'analyzed_games': 0,
+          'skill_alpha_sum': 0.0,
           'games': 0,
           'wins': 0,
           'losses': 0,
@@ -124,6 +129,12 @@ class FamilyStore:
       }
       if save:
         self._save()
+    else:
+      # Backfill new Luck-Adjusted Skill Elo fields cleanly on older profiles.
+      prof = players[canonical]
+      prof.setdefault('skill_elo', round(float(prof.get('elo', starting_elo)), 1))
+      prof.setdefault('analyzed_games', 0)
+      prof.setdefault('skill_alpha_sum', 0.0)
     return canonical
 
   def list_human_names(self):
@@ -136,20 +147,30 @@ class FamilyStore:
     return sorted(humans, key=lambda n: n.lower())
 
   def leaderboard(self):
-    """Returns all saved players sorted by Elo descending (then wins, then name)."""
+    """Returns all saved players sorted by Skill Elo (fallback Raw Elo) descending."""
     entries = []
     for p in self.data['players'].values():
+      raw_elo = round(float(p.get('elo', self.initial_elo)), 1)
+      skill_elo = round(float(p.get('skill_elo', raw_elo)), 1)
+      ag = int(p.get('analyzed_games', 0))
+      alpha_sum = float(p.get('skill_alpha_sum', 0.0))
+      avg_alpha_pct = round(100.0 * alpha_sum / ag, 1) if ag > 0 else None
       entries.append({
           'name': p['name'],
           'type': p.get('type', 'human'),
           'is_bot': str(p.get('type', 'human')).startswith('bot:'),
-          'elo': round(float(p.get('elo', self.initial_elo)), 1),
+          'elo': raw_elo,
+          'skill_elo': skill_elo,
+          'analyzed_games': ag,
+          'avg_skill_alpha_pct': avg_alpha_pct,
           'games': int(p.get('games', 0)),
           'wins': int(p.get('wins', 0)),
           'losses': int(p.get('losses', 0)),
           'draws': int(p.get('draws', 0)),
       })
-    entries.sort(key=lambda e: (-e['elo'], -e['wins'], e['name'].lower()))
+    entries.sort(
+        key=lambda e: (-e['skill_elo'], -e['elo'], -e['wins'], e['name'].lower())
+    )
     return entries
 
   def record_match(self, game_id, match_players, winner_idx):
@@ -226,3 +247,92 @@ class FamilyStore:
 
     self._save()
     return elo_deltas
+
+  def record_deal_analysis(
+      self, game_id, match_players, winner_idx, expected_win_probs
+  ):
+    """Updates Luck-Adjusted Skill Elo (strictly zero-sum!) from bot deal replays.
+
+    How Luck-Adjusted Skill Elo works (works cleanly for 2, 3, or 4 players):
+      1. Rating baseline (Plackett-Luce / Elo share):
+           E_rating(i) = 10^(R_i / 400) / sum_k 10^(R_k / 400)
+      2. Deal-luck offset from bot replays:
+           luck_offset(i) = P_deal(i) - (1 / N)
+      3. Combined luck-adjusted expected win share:
+           E_adj(i) = normalize(clamp(E_rating(i) + luck_offset(i), 0.04, 0.96))
+      4. Zero-sum Skill Elo update:
+           delta_i = K * (actual_score_i - E_adj(i))
+
+    Idempotent per game_id: re-running analysis on the same finished game returns
+    the saved deltas without double-counting!
+    """
+    n = len(match_players)
+    if n < 2 or len(expected_win_probs) != n:
+      return {}
+
+    analyzed_map = self.data.setdefault('analyzed_games', {})
+    if game_id and game_id in analyzed_map:
+      return dict(analyzed_map[game_id])
+
+    names = [
+        self.ensure_player(p['name'], p.get('type', 'human'), save=False)
+        for p in match_players
+    ]
+    players_db = self.data['players']
+    old_skill = [
+        float(players_db[name].get('skill_elo', players_db[name]['elo']))
+        for name in names
+    ]
+
+    # 1. Rating-based win share (reduces to standard Elo for N=2, sums to 1.0 for all N!).
+    weights = [10.0 ** (r / 400.0) for r in old_skill]
+    tot_w = sum(weights) or 1.0
+    e_rating = [w / tot_w for w in weights]
+
+    # 2. Shift by deal-luck offset P_deal(i) - 1/N, clamp, and re-normalize to sum to 1.0.
+    fair = 1.0 / n
+    raw_adj = [
+        max(0.04, min(0.96, e_rating[i] + (float(expected_win_probs[i]) - fair)))
+        for i in range(n)
+    ]
+    tot_adj = sum(raw_adj) or 1.0
+    e_adj = [v / tot_adj for v in raw_adj]
+
+    # 3. Actual outcome share (sums to 1.0): 1.0 for winner, 0.0 for losers, 1/N on Draw.
+    actuals = [
+        fair
+        if winner_idx is None
+        else (1.0 if i == winner_idx else 0.0)
+        for i in range(n)
+    ]
+
+    raw_deltas = [round(self.k_factor * (actuals[i] - e_adj[i]), 1) for i in range(n)]
+    # Enforce exact zero-sum to 0.1 precision by adjusting the winner (or seat 0) by residual.
+    residual = round(sum(raw_deltas), 1)
+    if residual != 0.0:
+      anchor = winner_idx if (winner_idx is not None and 0 <= winner_idx < n) else 0
+      raw_deltas[anchor] = round(raw_deltas[anchor] - residual, 1)
+
+    skill_deltas = {}
+    for idx, name in enumerate(names):
+      prof = players_db[name]
+      delta = raw_deltas[idx]
+      prof['skill_elo'] = round(
+          float(prof.get('skill_elo', prof['elo'])) + delta, 1
+      )
+      prof['analyzed_games'] = int(prof.get('analyzed_games', 0)) + 1
+      alpha = actuals[idx] - float(expected_win_probs[idx])
+      prof['skill_alpha_sum'] = round(
+          float(prof.get('skill_alpha_sum', 0.0)) + alpha, 4
+      )
+      skill_deltas[name] = round(skill_deltas.get(name, 0.0) + delta, 1)
+
+    if game_id:
+      analyzed_map[game_id] = skill_deltas
+      # Keep history bounded cleanly.
+      if len(analyzed_map) > 100:
+        oldest_key = next(iter(analyzed_map))
+        del analyzed_map[oldest_key]
+
+    self._save()
+    return skill_deltas
