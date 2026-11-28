@@ -1,11 +1,13 @@
 """Flask web server for Two-Sets-of-3 (6-card Family Rummy) with Computer Players."""
 
+from collections import deque
 import copy
 import json
 import os
 import random
 import threading
 import time
+import uuid
 
 from flask import Flask, jsonify, render_template, request
 
@@ -25,6 +27,8 @@ ADVANTAGE_LEADERBOARD_FILE = os.path.join(
     MODELS_DIR, 'advantage_leaderboard.json'
 )
 BOT_SPEED_PRESETS = {'slow': 1.25, 'normal': 0.65, 'fast': 0.18}
+MAX_CHAT_LEN = 160
+CHAT_COOLDOWN_S = 0.8
 
 game_lock = threading.Lock()
 trajectory_logger = TrajectoryLogger(LOG_FILE)
@@ -38,6 +42,37 @@ bot_worker_running = False
 bot_speed_key = 'normal'
 last_bot_thought = ''
 last_deal_analysis = None
+
+# Bounded table chat buffer (persists across /rematch, resets on /restart).
+chat_messages = deque(maxlen=80)
+chat_epoch = uuid.uuid4().hex[:8]
+chat_next_id = 0
+chat_last_sent_at = {}
+
+
+def _sanitize_chat_text(raw):
+  """Cleans user chat text while preserving emoji/punctuation cleanly."""
+  if not isinstance(raw, str):
+    return ''
+  cleaned = ''.join(' ' if ch in '\r\n\t' else ch for ch in raw if ord(ch) >= 32 or ch in '\r\n\t')
+  return ' '.join(cleaned.split())[:MAX_CHAT_LEN]
+
+
+def _append_chat_locked(sender_id, sender_name, text, kind='text', is_bot=False):
+  """Appends one validated chat entry. Caller must hold game_lock."""
+  global chat_next_id
+  chat_next_id += 1
+  entry = {
+      'id': chat_next_id,
+      'sender_id': sender_id,
+      'sender': sender_name,
+      'is_bot': is_bot,
+      'kind': kind,
+      'text': text,
+      'ts': time.strftime('%H:%M'),
+  }
+  chat_messages.append(entry)
+  return entry
 
 
 def get_client_ip():
@@ -519,6 +554,8 @@ def rematch_route():
     last_bot_thought = ''
     last_deal_analysis = None
     ok = engine.rematch()
+    if ok and chat_messages:
+      _append_chat_locked('system', 'Table', '── New Deal ──', kind='system')
   if ok:
     schedule_bot_turn_if_needed()
   return jsonify({'ok': ok})
@@ -526,13 +563,58 @@ def rematch_route():
 
 @app.route('/restart', methods=['POST'])
 def restart_route():
-  global last_bot_thought, last_deal_analysis
+  global last_bot_thought, last_deal_analysis, chat_epoch
   with game_lock:
     engine.reset_lobby()
     bot_policies.clear()
     last_bot_thought = ''
     last_deal_analysis = None
+    chat_messages.clear()
+    chat_last_sent_at.clear()
+    chat_epoch = uuid.uuid4().hex[:8]
   return jsonify({'ok': True})
+
+
+@app.route('/chat', methods=['POST'])
+def post_chat():
+  """Posts a short message or 1-tap reaction from a joined human player."""
+  ip = get_client_ip()
+  body = get_json_body()
+  text = _sanitize_chat_text(body.get('text', ''))
+  kind = body.get('kind', 'text')
+  if kind not in ('text', 'reaction'):
+    kind = 'text'
+
+  with game_lock:
+    p_idx = engine.get_player_index(ip)
+    if p_idx is None:
+      return (
+          jsonify({'ok': False, 'error': 'Join the game first to chat.'}),
+          403,
+      )
+    player = engine.players[p_idx]
+    if str(player.get('type', 'human')).startswith('bot:'):
+      return (
+          jsonify({'ok': False, 'error': 'Bots cannot post to player chat.'}),
+          403,
+      )
+    if not text:
+      return jsonify({'ok': False, 'error': 'Enter a message to send.'}), 400
+
+    now = time.monotonic()
+    last_t = chat_last_sent_at.get(ip, 0.0)
+    if (now - last_t) < CHAT_COOLDOWN_S:
+      return (
+          jsonify({
+              'ok': False,
+              'error': 'Slow down — wait a moment before sending another message.',
+          }),
+          429,
+      )
+    chat_last_sent_at[ip] = now
+    msg = _append_chat_locked(ip, player['name'], text, kind=kind, is_bot=False)
+
+  return jsonify({'ok': True, 'id': msg['id']})
 
 
 @app.route('/api/analyze_deal', methods=['POST'])
@@ -631,6 +713,26 @@ def get_state():
       ]
     else:
       state['arena_hands'] = []
+
+    my_p = state.get('my_player')
+    state['chat_epoch'] = chat_epoch
+    state['chat_latest_id'] = chat_next_id
+    state['chat_can_send'] = bool(
+        my_p is not None
+        and not str(engine.players[my_p].get('type', 'human')).startswith('bot:')
+    )
+    state['chat_messages'] = [
+        {
+            'id': m['id'],
+            'sender': m['sender'],
+            'is_self': (m['sender_id'] == ip),
+            'is_bot': m['is_bot'],
+            'kind': m['kind'],
+            'text': m['text'],
+            'ts': m['ts'],
+        }
+        for m in chat_messages
+    ]
   return jsonify(state)
 
 

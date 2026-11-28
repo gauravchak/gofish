@@ -199,6 +199,75 @@ class TestFamilyStoreAndElo(unittest.TestCase):
         self.assertEqual(len(p['starting_hand']), 6)
         self.assertTrue(len(p['verdict']) > 0)
 
+  def test_mobile_game_chat_lifecycle_and_privacy(self):
+    import app as web_app
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+      orig_store = web_app.family_store
+      orig_eng = web_app.engine
+      try:
+        web_app.family_store = FamilyStore(os.path.join(tmpdir, 'fam.json'))
+        web_app.engine = GameEngine(logger=None, family_store=web_app.family_store)
+        web_app.chat_messages.clear()
+        web_app.chat_last_sent_at.clear()
+        c = web_app.app.test_client()
+
+        # Unjoined spectator cannot post to /chat, only read.
+        unjoined = c.post('/chat?mock_ip=9.9.9.9', json={'text': 'hi'})
+        self.assertEqual(unjoined.status_code, 403)
+        self.assertFalse(c.get('/state?mock_ip=9.9.9.9').get_json()['chat_can_send'])
+
+        # Two human players join and start a game.
+        self.assertTrue(c.post('/join?mock_ip=1.1.1.1', json={'name': 'Maya'}).get_json()['ok'])
+        self.assertTrue(c.post('/join?mock_ip=2.2.2.2', json={'name': 'Leo'}).get_json()['ok'])
+        self.assertTrue(c.post('/start').get_json()['ok'])
+
+        # Empty message rejected; valid text & reaction accepted.
+        bad = c.post('/chat?mock_ip=1.1.1.1', json={'text': '   \n\t  '})
+        self.assertEqual(bad.status_code, 400)
+
+        ok_msg = c.post(
+            '/chat?mock_ip=1.1.1.1',
+            json={'text': '  Good   luck! \x07 ', 'kind': 'text'},
+        )
+        self.assertEqual(ok_msg.status_code, 200)
+        self.assertTrue(ok_msg.get_json()['ok'])
+
+        # Immediate duplicate from same IP hits rate limit (429), while Leo can send immediately!
+        spam = c.post('/chat?mock_ip=1.1.1.1', json={'text': 'spam'})
+        self.assertEqual(spam.status_code, 429)
+        leo_react = c.post('/chat?mock_ip=2.2.2.2', json={'text': '🍀 Lucky!', 'kind': 'reaction'})
+        self.assertEqual(leo_react.status_code, 200)
+
+        # Verify /state privacy: no raw IP/sender_id leaked, and is_self matches caller!
+        s_maya = c.get('/state?mock_ip=1.1.1.1').get_json()
+        s_leo = c.get('/state?mock_ip=2.2.2.2').get_json()
+        self.assertTrue(s_maya['chat_can_send'])
+        self.assertEqual(len(s_maya['chat_messages']), 2)
+        self.assertEqual(s_maya['chat_messages'][0]['text'], 'Good luck!')
+        self.assertTrue(s_maya['chat_messages'][0]['is_self'])
+        self.assertFalse(s_leo['chat_messages'][0]['is_self'])
+        for m in s_maya['chat_messages']:
+          self.assertNotIn('sender_id', m)
+
+        # Rematch preserves chat and adds divider; /restart clears chat & increments epoch!
+        epoch_before = s_maya['chat_epoch']
+        web_app.engine.winner = 'Maya'
+        self.assertTrue(c.post('/rematch').get_json()['ok'])
+        after_rematch = c.get('/state?mock_ip=1.1.1.1').get_json()['chat_messages']
+        self.assertEqual(len(after_rematch), 3)
+        self.assertEqual(after_rematch[-1]['kind'], 'system')
+
+        self.assertTrue(c.post('/restart').get_json()['ok'])
+        after_restart = c.get('/state?mock_ip=1.1.1.1').get_json()
+        self.assertEqual(after_restart['chat_messages'], [])
+        self.assertNotEqual(after_restart['chat_epoch'], epoch_before)
+      finally:
+        web_app.family_store = orig_store
+        web_app.engine = orig_eng
+        web_app.chat_messages.clear()
+        web_app.chat_last_sent_at.clear()
+
 
 if __name__ == '__main__':
   unittest.main()

@@ -1,157 +1,388 @@
 <!DOCTYPE html>
 <html>
 <head>
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <title>Family Rummy</title>
   <style>
-    body { font-family: system-ui, sans-serif; text-align: center; background: #1b4d3e; color: white; padding: 20px; padding-top: 50px; }
-    .box { background: rgba(0,0,0,0.25); padding: 15px; border-radius: 12px; max-width: 620px; margin: 15px auto; }
-    .card { display: inline-block; background: white; color: black; font-size: 24px; font-weight: bold;
-            padding: 18px 14px; margin: 6px; border-radius: 10px; cursor: pointer; min-width: 45px;
-            box-shadow: 0 4px 6px rgba(0,0,0,0.3); user-select: none; }
-    .card-sm { font-size: 18px; padding: 10px 9px; margin: 4px; min-width: 32px; cursor: default; }
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body {
+      margin: 0; padding: 0; height: 100%; overflow: hidden;
+      overscroll-behavior: none; font-family: system-ui, -apple-system, sans-serif;
+      background: #1b4d3e; color: white; text-align: center;
+      -webkit-tap-highlight-color: rgba(255, 209, 102, 0.25);
+    }
+    .app-shell {
+      display: flex; flex-direction: column;
+      height: 100dvh; height: var(--app-h, 100dvh);
+      overflow: hidden;
+    }
+
+    /* Sticky Mobile-First Top Bar */
+    .top-bar {
+      flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      padding: calc(8px + env(safe-area-inset-top)) 10px 8px;
+      background: rgba(0, 0, 0, 0.36); backdrop-filter: blur(8px);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+      z-index: 20;
+    }
+    .top-brand {
+      display: flex; align-items: center; gap: 6px; text-align: left;
+      font-weight: 700; font-size: 15px; white-space: nowrap; min-width: 0;
+    }
+    .badge { background: #2a9d8f; padding: 3px 8px; border-radius: 14px; font-size: 11px; font-weight: 700; }
+    .lab-link { color: #ffd166; font-size: 12px; font-weight: 700; text-decoration: none; white-space: nowrap; padding: 4px 6px; border-radius: 8px; background: rgba(255,255,255,0.08); }
+
+    .seg-tabs {
+      display: inline-flex; background: rgba(255, 255, 255, 0.12);
+      padding: 3px; border-radius: 12px; gap: 3px; flex-shrink: 0;
+    }
+    .seg-btn {
+      position: relative; display: inline-flex; align-items: center; gap: 5px;
+      background: transparent; color: rgba(255,255,255,0.85); border: none; border-radius: 9px;
+      padding: 7px 11px; margin: 0; font-size: 14px; font-weight: 700; cursor: pointer;
+      min-height: 36px; transition: background 0.15s, color 0.15s;
+    }
+    .seg-btn.seg-active { background: #e9c46a; color: #111; }
+    .turn-dot {
+      width: 9px; height: 9px; border-radius: 50%; background: #ffbe0b;
+      box-shadow: 0 0 0 2px #1b4d3e; animation: pulse 1.2s infinite;
+    }
+    .seg-active .turn-dot { background: #d90429; box-shadow: none; }
+    .chat-badge {
+      background: #e63946; color: white; border-radius: 10px;
+      padding: 1px 6px; font-size: 11px; font-weight: 800; line-height: 1.3;
+    }
+    .btn-stop-inline {
+      background: #e63946; color: white; font-size: 12px; font-weight: 700;
+      padding: 7px 10px; border-radius: 9px; border: none; cursor: pointer;
+      margin: 0; min-height: 36px; flex-shrink: 0;
+    }
+    @keyframes pulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.28); } }
+
+    /* Non-blocking floating chat preview toast when playing cards */
+    .chat-toast {
+      position: fixed; top: calc(60px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%);
+      z-index: 30; max-width: calc(100vw - 24px); width: auto;
+      background: rgba(20, 42, 34, 0.96); color: #ffd166;
+      border: 1px solid rgba(255, 209, 102, 0.55); border-radius: 20px;
+      padding: 8px 14px; font-size: 13px; font-weight: 600;
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4); cursor: pointer;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+
+    /* Two persistent panes (visibility toggle preserves scroll & input focus cleanly) */
+    .pane-stack { position: relative; flex: 1; min-height: 0; }
+    .pane {
+      position: absolute; inset: 0; display: flex; flex-direction: column;
+      visibility: hidden; pointer-events: none; z-index: 0;
+    }
+    .pane-active { visibility: visible; pointer-events: auto; z-index: 1; }
+    #gamePane {
+      overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior-y: contain;
+      padding: 10px 12px calc(22px + env(safe-area-inset-bottom));
+    }
+
+    /* Game Cards, Buttons & Layout */
+    .box { background: rgba(0,0,0,0.25); padding: 14px; border-radius: 12px; max-width: 620px; width: 100%; margin: 10px auto; }
+    .card {
+      display: inline-block; background: white; color: black; font-size: 24px; font-weight: bold;
+      padding: 16px 13px; margin: 5px; border-radius: 10px; cursor: pointer; min-width: 44px;
+      box-shadow: 0 4px 6px rgba(0,0,0,0.3); user-select: none;
+    }
+    .card-sm { font-size: 17px; padding: 9px 8px; margin: 3px; min-width: 30px; cursor: default; }
+    .card-xs { font-size: 13px; padding: 4px 6px; margin: 2px; min-width: 22px; cursor: default; border-radius: 6px; }
     .card-locked { opacity: 0.45; cursor: not-allowed; border: 2px dashed #ffd166; }
     .red { color: #d90429; }
     .deck { background: #2b2d42; color: white; border: 2px solid #8d99ae; }
-    .set-sep { display: inline-block; width: 18px; }
-    input[type="text"], select { font-size: 15px; padding: 10px 12px; border-radius: 8px; border: none; margin: 5px; }
-    input[type="text"] { width: 180px; }
-    button { font-size: 15px; padding: 10px 16px; border-radius: 8px; border: none; cursor: pointer; margin: 5px; font-weight: bold; }
+    .set-sep { display: inline-block; width: 14px; }
+
+    /* 16px inputs/selects prevent iOS Safari auto-zoom! */
+    input[type="text"], select {
+      font-size: 16px; padding: 10px 12px; border-radius: 8px; border: none; margin: 4px;
+      max-width: 100%;
+    }
+    input[type="text"] { width: 190px; }
+    button {
+      font-size: 15px; padding: 10px 15px; border-radius: 8px; border: none;
+      cursor: pointer; margin: 4px; font-weight: bold; min-height: 42px;
+    }
     button:disabled { opacity: 0.4; cursor: not-allowed; }
     .btn-green { background: #2a9d8f; color: white; }
     .btn-gold { background: #e9c46a; color: black; }
     .btn-blue { background: #457b9d; color: white; }
-    .btn-stop { position: fixed; top: 14px; right: 14px; background: #e63946; color: white; font-size: 13px; padding: 8px 14px; }
-    .status { font-size: 20px; font-weight: bold; color: #ffd166; margin: 10px 0; }
-    .badge { background: #2a9d8f; padding: 4px 10px; border-radius: 20px; font-size: 13px; }
+    .status { font-size: 19px; font-weight: bold; color: #ffd166; margin: 8px 0; }
     .hint { font-size: 13px; color: #ffd166; margin-top: 6px; min-height: 18px; }
-    .roster { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin: 10px 0; }
-    .chip { background: rgba(255,255,255,0.14); padding: 6px 12px; border-radius: 20px; font-size: 14px; display: inline-flex; align-items: center; gap: 6px; }
+    .roster { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin: 8px 0; }
+    .chip { background: rgba(255,255,255,0.14); padding: 6px 11px; border-radius: 20px; font-size: 14px; display: inline-flex; align-items: center; gap: 6px; }
     .chip-active { border: 2px solid #ffd166; background: rgba(255,209,102,0.22); font-weight: bold; }
     .chip-elo { color: #ffd166; font-size: 12px; font-weight: 600; }
-    .chip-remove { background: rgba(230,57,70,0.85); color: white; border-radius: 50%; width: 20px; height: 20px; padding: 0; margin: 0; font-size: 12px; line-height: 20px; }
-    .bot-panel { margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(255,255,255,0.18); }
-    .moves-list { list-style: none; padding: 0; margin: 8px 0 0 0; font-size: 13px; color: #d8f3dc; text-align: left; max-width: 420px; margin-left: auto; margin-right: auto; }
-    .moves-list li { padding: 3px 0; border-bottom: 1px solid rgba(255,255,255,0.08); }
-    .elo-table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 14px; }
-    .elo-table th, .elo-table td { padding: 6px 8px; border-bottom: 1px solid rgba(255,255,255,0.12); text-align: left; }
+    .chip-remove {
+      background: rgba(230,57,70,0.9); color: white; border-radius: 50%;
+      min-width: 28px; min-height: 28px; width: 28px; height: 28px;
+      padding: 0; margin: 0; font-size: 15px; line-height: 28px;
+    }
+    .bot-panel { margin-top: 12px; padding-top: 12px; border-top: 1px solid rgba(255,255,255,0.18); }
+    .moves-list { list-style: none; padding: 0; margin: 8px 0 0 0; font-size: 13px; color: #d8f3dc; text-align: left; max-width: 440px; margin-left: auto; margin-right: auto; }
+    .moves-list li { padding: 4px 0; border-bottom: 1px solid rgba(255,255,255,0.08); }
+    .table-scroll { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+    .elo-table { width: 100%; min-width: 430px; border-collapse: collapse; margin-top: 8px; font-size: 13px; }
+    .elo-table th, .elo-table td { padding: 6px 8px; border-bottom: 1px solid rgba(255,255,255,0.12); text-align: left; white-space: nowrap; }
     .elo-table th { color: #a8dadc; font-weight: 600; }
     .elo-table td.num, .elo-table th.num { text-align: right; }
-    .elo-banner { margin: 10px 0; font-size: 14px; color: #d8f3dc; }
+    .elo-banner { margin: 8px 0; font-size: 14px; color: #d8f3dc; }
     .delta-up { color: #80ed99; font-weight: bold; }
     .delta-down { color: #ff8fa3; font-weight: bold; }
-    .brain-box { background: rgba(255,209,102,0.14); border: 1px solid rgba(255,209,102,0.4); border-radius: 10px; padding: 8px 12px; margin: 10px auto; font-size: 13px; color: #ffd166; max-width: 520px; }
-    .speed-btn { font-size: 12px; padding: 5px 10px; background: rgba(255,255,255,0.16); color: white; }
+    .brain-box { background: rgba(255,209,102,0.14); border: 1px solid rgba(255,209,102,0.4); border-radius: 10px; padding: 8px 12px; margin: 8px auto; font-size: 13px; color: #ffd166; max-width: 520px; }
+    .speed-btn { font-size: 12px; min-height: 32px; padding: 5px 10px; background: rgba(255,255,255,0.16); color: white; }
     .speed-btn-active { background: #e9c46a; color: black; }
     .arena-hand { margin: 8px 0; padding: 8px; background: rgba(255,255,255,0.08); border-radius: 10px; }
-    .analysis-box { margin: 12px 0; padding: 14px; background: rgba(0,0,0,0.32); border: 1px solid rgba(255,209,102,0.45); border-radius: 12px; text-align: left; }
-    .analysis-head { font-size: 16px; font-weight: bold; color: #ffd166; text-align: center; margin-bottom: 4px; }
+    .analysis-box { margin: 12px 0; padding: 12px; background: rgba(0,0,0,0.32); border: 1px solid rgba(255,209,102,0.45); border-radius: 12px; text-align: left; }
+    .analysis-head { font-size: 15px; font-weight: bold; color: #ffd166; text-align: center; margin-bottom: 4px; }
     .analysis-sub { font-size: 12px; color: #a8dadc; text-align: center; margin-bottom: 10px; }
     .analysis-player { background: rgba(255,255,255,0.08); border-radius: 10px; padding: 10px; margin: 8px 0; }
     .analysis-row { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; }
     .prob-track { background: rgba(255,255,255,0.14); height: 12px; border-radius: 6px; overflow: hidden; margin: 6px 0; }
     .prob-fill { height: 100%; background: linear-gradient(90deg, #2a9d8f, #ffd166); border-radius: 6px; }
     .verdict-pill { display: inline-block; padding: 2px 8px; border-radius: 12px; font-size: 12px; font-weight: bold; background: rgba(255,209,102,0.2); color: #ffd166; }
-    .card-xs { font-size: 14px; padding: 5px 6px; margin: 2px; min-width: 22px; cursor: default; border-radius: 6px; }
+
+    /* Mobile-First Chat Pane (inherits .pane position:absolute; inset:0) */
+    #chatPane { max-width: 660px; width: 100%; margin: 0 auto; }
+    .chat-feed-wrap { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+    .chat-turn-banner {
+      flex-shrink: 0; display: flex; justify-content: space-between; align-items: center;
+      margin: 8px 10px 0; padding: 10px 14px; border-radius: 12px; border: none;
+      background: #ffd166; color: #1b4d3e; font-size: 14px; font-weight: 700;
+      min-height: 44px; cursor: pointer; box-shadow: 0 3px 10px rgba(0,0,0,0.3);
+      text-align: left;
+    }
+    .chat-turn-cta { background: #1b4d3e; color: #ffd166; padding: 4px 10px; border-radius: 8px; font-size: 13px; flex-shrink: 0; margin-left: 8px; }
+    .chat-messages {
+      flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch;
+      overscroll-behavior-y: contain; padding: 12px;
+      display: flex; flex-direction: column; gap: 8px; text-align: left;
+    }
+    .chat-empty { color: #a8dadc; font-size: 14px; text-align: center; margin: auto; padding: 20px; opacity: 0.85; }
+    .bubble-row { display: flex; flex-direction: column; max-width: 82%; }
+    .bubble-row.self { align-self: flex-end; align-items: flex-end; }
+    .bubble-row.other { align-self: flex-start; align-items: flex-start; }
+    .bubble-row.system { align-self: center; align-items: center; max-width: 95%; }
+    .bubble-meta { font-size: 11px; color: #a8dadc; margin: 0 6px 2px; }
+    .bubble {
+      padding: 9px 13px; border-radius: 16px; font-size: 15px; line-height: 1.35;
+      word-break: break-word; box-shadow: 0 2px 5px rgba(0,0,0,0.2);
+    }
+    .bubble-row.other .bubble { background: rgba(255,255,255,0.16); color: white; border-bottom-left-radius: 4px; }
+    .bubble-row.self .bubble { background: #2a9d8f; color: white; border-bottom-right-radius: 4px; }
+    .bubble-row.reaction .bubble { font-size: 18px; padding: 7px 14px; }
+    .bubble-row.system .bubble { background: rgba(0,0,0,0.25); color: #a8dadc; font-size: 12px; padding: 4px 12px; border-radius: 12px; }
+    .chat-jump-btn {
+      position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%); z-index: 5;
+      background: #e9c46a; color: #111; font-size: 12px; font-weight: 700;
+      padding: 6px 12px; min-height: 32px; border-radius: 16px; margin: 0;
+      box-shadow: 0 3px 10px rgba(0,0,0,0.35);
+    }
+    .chat-chips {
+      flex-shrink: 0; display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none;
+      padding: 7px 10px; border-top: 1px solid rgba(255,255,255,0.1);
+      background: rgba(0,0,0,0.18);
+    }
+    .chat-chips::-webkit-scrollbar { display: none; }
+    .chip-react {
+      flex-shrink: 0; min-height: 36px; padding: 6px 12px; border-radius: 18px;
+      background: rgba(255,255,255,0.15); color: white; font-size: 14px; margin: 0;
+    }
+    .chat-composer {
+      flex-shrink: 0; display: flex; align-items: center; gap: 8px;
+      padding: 8px 10px calc(8px + env(safe-area-inset-bottom));
+      background: rgba(0,0,0,0.36); border-top: 1px solid rgba(255,255,255,0.14);
+    }
+    #chatInput {
+      flex: 1; min-width: 0; width: auto; font-size: 16px; line-height: 1.3;
+      padding: 10px 14px; border-radius: 22px; margin: 0;
+      background: rgba(255,255,255,0.95); color: #111;
+    }
+    .chat-send-btn { min-width: 64px; min-height: 44px; border-radius: 22px; margin: 0; flex-shrink: 0; }
+    .chat-readonly {
+      flex-shrink: 0; padding: 12px 12px calc(12px + env(safe-area-inset-bottom));
+      background: rgba(0,0,0,0.3); color: #a8dadc; font-size: 13px;
+      border-top: 1px solid rgba(255,255,255,0.12);
+    }
+    .chat-err { color: #ff8fa3; font-size: 12px; min-height: 16px; padding: 2px 10px; }
+
+    /* Compact phone tuning (375px - 480px) */
+    @media (max-width: 480px) {
+      .top-bar { padding: calc(6px + env(safe-area-inset-top)) 6px 6px; gap: 4px; }
+      .top-title-text, #datasetBadge { display: none; }
+      .seg-btn { padding: 6px 8px; font-size: 13px; min-height: 34px; }
+      .btn-stop-inline { padding: 6px 8px; min-height: 34px; }
+      #gamePane { padding: 6px 8px calc(20px + env(safe-area-inset-bottom)); }
+      .box { padding: 11px 10px; margin: 8px auto; }
+      .card { font-size: 20px; padding: 13px 9px; margin: 4px 3px; min-width: 38px; border-radius: 8px; }
+      .card-sm { font-size: 16px; padding: 7px 7px; margin: 2px; min-width: 28px; }
+      .status { font-size: 17px; }
+      #nameInput { width: 155px; }
+    }
+    [hidden] { display: none !important; }
   </style>
 </head>
 <body>
-  <button id="stopGameBtn" class="btn-stop" style="display: none;" onclick="confirmStopGame()">Stop Game</button>
-
-  <h2>🃏 Two-Sets-of-3 Card Game <span id="datasetBadge" class="badge">0 games</span> <a href="/league" style="color:#ffd166; font-size:13px; margin-left:8px; text-decoration:none;">🧪 Bot Lab &amp; League</a></h2>
-
-  <!-- LOBBY VIEW (Shown before game starts) -->
-  <div id="lobbyBox" class="box">
-    <h3>Game Lobby (Yet to Start)</h3>
-    <p id="lobbyInfo">Players joined: 0 / 4</p>
-    <div id="lobbyRoster" class="roster"></div>
-    <p id="myIdentity" style="font-size: 18px; color: #ffd166;"></p>
-    <div id="joinControls">
-      <select id="nameSelect" style="display: none;" onchange="onNameSelectChange()"></select>
-      <input type="text" id="nameInput" placeholder="Enter your name" maxlength="20">
-      <button id="joinBtn" class="btn-green" onclick="joinWithName()">Join Game</button>
-    </div>
-    <div id="lobbyHint" class="hint"></div>
-
-    <div class="bot-panel">
-      <div style="font-size: 14px; color: #a8dadc; margin-bottom: 6px;">🤖 Play with a Computer Player</div>
-      <select id="botSelect"></select>
-      <button id="addBotBtn" class="btn-blue" onclick="addBot()">+ Add Computer</button>
-      <button id="quickPlayBtn" class="btn-gold" onclick="quickPlaySolo()">Quick Play Solo</button>
-    </div>
-
-    <div style="margin-top: 12px;">
-      <button id="startBtn" class="btn-gold" onclick="post('/start')" disabled>Start Game (Need 2+)</button>
-    </div>
-  </div>
-
-  <!-- LOCAL FAMILY & BOT LEADERBOARD (Stored in gitignored family.json) -->
-  <div id="leaderboardBox" class="box" style="display: none;">
-    <h3 style="margin: 0 0 4px 0;">🏆 Elo Leaderboard</h3>
-    <div style="font-size: 12px; color: #a8dadc; margin-bottom: 6px;">Skill Elo adjusts for deal luck whenever you click <em>Was It Luck or Skill?</em> after a match!</div>
-    <table class="elo-table">
-      <thead>
-        <tr>
-          <th>#</th>
-          <th>Player</th>
-          <th class="num">Skill Elo</th>
-          <th class="num">Raw Elo</th>
-          <th class="num">Avg Alpha</th>
-          <th class="num">W-L-D</th>
-        </tr>
-      </thead>
-      <tbody id="leaderboardBody"></tbody>
-    </table>
-  </div>
-
-  <!-- ACTIVE GAME VIEW (Shown once game starts) -->
-  <div id="gameArea" style="display: none;">
-    <div class="box">
-      <div id="lockedPlayerBadge" style="font-size: 18px; font-weight: bold; margin-bottom: 6px;"></div>
-      <div id="gamePlayersBar" class="roster"></div>
-      <div id="botArenaBar" style="display: none; margin: 6px 0;">
-        <span style="font-size: 13px; color: #a8dadc;">🏟️ Bot Speed:</span>
-        <button id="speedSlow" class="speed-btn" onclick="post('/bot_speed', {speed: 'slow'})">Slow</button>
-        <button id="speedNormal" class="speed-btn" onclick="post('/bot_speed', {speed: 'normal'})">Normal</button>
-        <button id="speedFast" class="speed-btn" onclick="post('/bot_speed', {speed: 'fast'})">Fast</button>
+  <div id="appShell" class="app-shell">
+    <!-- STICKY TOP BAR: Brand + Seamless Game/Chat Toggle + Stop -->
+    <header class="top-bar">
+      <div class="top-brand">
+        <span>🃏</span>
+        <span class="top-title-text">Family Rummy</span>
+        <span id="datasetBadge" class="badge">0 games</span>
+        <a href="/league" class="lab-link">🧪 Lab</a>
       </div>
-      <div id="botBrainBox" class="brain-box" style="display: none;"></div>
-      <div id="log" style="color: #a8dadc;"></div>
-      <div id="status" class="status"></div>
-      <div id="winningHandBox" style="display: none; margin: 12px 0; padding: 10px; background: rgba(255,255,255,0.12); border-radius: 10px;">
-        <div id="winningHandLabel" style="font-size: 14px; color: #ffd166; margin-bottom: 6px;"></div>
-        <div id="winningHandCards"></div>
-      </div>
-      <div id="eloBanner" class="elo-banner" style="display: none;"></div>
-      <div id="rematchBox" style="display: none; margin: 10px 0;">
-        <button id="analyzeDealBtn" class="btn-blue" onclick="analyzeCurrentDeal()">🔮 Was It Luck or Skill? (Replay Deal with Bots)</button>
-        <button class="btn-gold" onclick="post('/rematch')">Play Again (Same Players)</button>
-      </div>
-      <div id="dealAnalysisBox" class="analysis-box" style="display: none;"></div>
 
-      <div style="margin: 20px 0;">
-        <div class="card deck" onclick="post('/draw', {source: 'T'})">
-          Hidden<br><span id="deckCount" style="font-size:14px;"></span>
+      <nav class="seg-tabs" role="tablist" aria-label="Game or Chat">
+        <button id="tabGameBtn" type="button" class="seg-btn seg-active" onclick="switchTab('game')">
+          🃏 Game <span id="turnTabDot" class="turn-dot" hidden></span>
+        </button>
+        <button id="tabChatBtn" type="button" class="seg-btn" onclick="switchTab('chat')">
+          💬 Chat <span id="chatUnreadBadge" class="chat-badge" hidden>0</span>
+        </button>
+      </nav>
+
+      <button id="stopGameBtn" type="button" class="btn-stop-inline" style="display: none;" onclick="confirmStopGame()">Stop</button>
+    </header>
+
+    <!-- Non-blocking latest-message preview toast when on the Game tab -->
+    <button id="chatPreviewToast" type="button" class="chat-toast" hidden onclick="switchTab('chat')"></button>
+
+    <main class="pane-stack">
+      <!-- PANE 1: LOBBY & CARD TABLE -->
+      <section id="gamePane" class="pane pane-active" aria-hidden="false">
+        <!-- LOBBY VIEW (Shown before game starts) -->
+        <div id="lobbyBox" class="box">
+          <h3 style="margin-top: 4px;">Game Lobby (Yet to Start)</h3>
+          <p id="lobbyInfo" style="margin: 6px 0;">Players joined: 0 / 4</p>
+          <div id="lobbyRoster" class="roster"></div>
+          <p id="myIdentity" style="font-size: 17px; color: #ffd166; margin: 8px 0;"></p>
+          <div id="joinControls">
+            <select id="nameSelect" style="display: none;" onchange="onNameSelectChange()"></select>
+            <input type="text" id="nameInput" placeholder="Enter your name" maxlength="20">
+            <button id="joinBtn" class="btn-green" onclick="joinWithName()">Join Game</button>
+          </div>
+          <div id="lobbyHint" class="hint"></div>
+
+          <div class="bot-panel">
+            <div style="font-size: 14px; color: #a8dadc; margin-bottom: 6px;">🤖 Play with a Computer Player</div>
+            <select id="botSelect"></select>
+            <div>
+              <button id="addBotBtn" class="btn-blue" onclick="addBot()">+ Add Computer</button>
+              <button id="quickPlayBtn" class="btn-gold" onclick="quickPlaySolo()">Quick Play Solo</button>
+            </div>
+          </div>
+
+          <div style="margin-top: 10px;">
+            <button id="startBtn" class="btn-gold" onclick="post('/start')" disabled>Start Game (Need 2+)</button>
+          </div>
         </div>
-        <div id="shownCard" class="card" onclick="post('/draw', {source: 'S'})">?</div>
-      </div>
-    </div>
 
-    <div class="box" id="myHandBox">
-      <div id="handPrompt">Your Hand (Tap a card to move it to the front of your hand):</div>
-      <div id="hand"></div>
-      <div id="actionHint" class="hint"></div>
-    </div>
+        <!-- LOCAL FAMILY & BOT LEADERBOARD (Stored in gitignored family.json) -->
+        <div id="leaderboardBox" class="box" style="display: none;">
+          <h3 style="margin: 0 0 4px 0;">🏆 Elo Leaderboard</h3>
+          <div style="font-size: 12px; color: #a8dadc; margin-bottom: 6px;">Skill Elo adjusts for deal luck whenever you click <em>Was It Luck or Skill?</em> after a match!</div>
+          <div class="table-scroll">
+            <table class="elo-table">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>Player</th>
+                  <th class="num">Skill Elo</th>
+                  <th class="num">Raw Elo</th>
+                  <th class="num">Avg Alpha</th>
+                  <th class="num">W-L-D</th>
+                </tr>
+              </thead>
+              <tbody id="leaderboardBody"></tbody>
+            </table>
+          </div>
+        </div>
 
-    <div class="box" id="arenaHandsBox" style="display: none;">
-      <div style="font-size: 14px; color: #ffd166; font-weight: bold; margin-bottom: 6px;">👀 Bot-vs-Bot Live Hands (Spectator Mode)</div>
-      <div id="arenaHandsList"></div>
-    </div>
+        <!-- ACTIVE GAME VIEW (Shown once game starts) -->
+        <div id="gameArea" style="display: none;">
+          <div class="box">
+            <div id="lockedPlayerBadge" style="font-size: 16px; font-weight: bold; margin-bottom: 6px;"></div>
+            <div id="gamePlayersBar" class="roster"></div>
+            <div id="botArenaBar" style="display: none; margin: 6px 0;">
+              <span style="font-size: 13px; color: #a8dadc;">🏟️ Bot Speed:</span>
+              <button id="speedSlow" class="speed-btn" onclick="post('/bot_speed', {speed: 'slow'})">Slow</button>
+              <button id="speedNormal" class="speed-btn" onclick="post('/bot_speed', {speed: 'normal'})">Normal</button>
+              <button id="speedFast" class="speed-btn" onclick="post('/bot_speed', {speed: 'fast'})">Fast</button>
+            </div>
+            <div id="botBrainBox" class="brain-box" style="display: none;"></div>
+            <div id="log" style="color: #a8dadc; font-size: 14px;"></div>
+            <div id="status" class="status"></div>
+            <div id="winningHandBox" style="display: none; margin: 10px 0; padding: 10px; background: rgba(255,255,255,0.12); border-radius: 10px;">
+              <div id="winningHandLabel" style="font-size: 14px; color: #ffd166; margin-bottom: 6px;"></div>
+              <div id="winningHandCards"></div>
+            </div>
+            <div id="eloBanner" class="elo-banner" style="display: none;"></div>
+            <div id="rematchBox" style="display: none; margin: 8px 0;">
+              <button id="analyzeDealBtn" class="btn-blue" onclick="analyzeCurrentDeal()">🔮 Was It Luck or Skill? (Replay Deal with Bots)</button>
+              <button class="btn-gold" onclick="post('/rematch')">Play Again (Same Players)</button>
+            </div>
+            <div id="dealAnalysisBox" class="analysis-box" style="display: none;"></div>
 
-    <div class="box" id="recentMovesBox" style="display: none;">
-      <div style="font-size: 13px; color: #a8dadc; font-weight: bold;">Recent Moves</div>
-      <ul id="recentMovesList" class="moves-list"></ul>
-    </div>
+            <div style="margin: 14px 0 6px;">
+              <div class="card deck" onclick="post('/draw', {source: 'T'})">
+                Hidden<br><span id="deckCount" style="font-size:13px;"></span>
+              </div>
+              <div id="shownCard" class="card" onclick="post('/draw', {source: 'S'})">?</div>
+            </div>
+          </div>
+
+          <div class="box" id="myHandBox">
+            <div id="handPrompt" style="font-size: 14px;">Your Hand (Tap a card to move it to the front of your hand):</div>
+            <div id="hand"></div>
+            <div id="actionHint" class="hint"></div>
+          </div>
+
+          <div class="box" id="arenaHandsBox" style="display: none;">
+            <div style="font-size: 14px; color: #ffd166; font-weight: bold; margin-bottom: 6px;">👀 Bot-vs-Bot Live Hands (Spectator Mode)</div>
+            <div id="arenaHandsList"></div>
+          </div>
+
+          <div class="box" id="recentMovesBox" style="display: none;">
+            <div style="font-size: 13px; color: #a8dadc; font-weight: bold;">Recent Moves</div>
+            <ul id="recentMovesList" class="moves-list"></ul>
+          </div>
+        </div>
+      </section>
+
+      <!-- PANE 2: MOBILE-FIRST GAME CHAT -->
+      <section id="chatPane" class="pane" aria-hidden="true">
+        <button id="chatTurnBanner" type="button" class="chat-turn-banner" hidden onclick="switchTab('game')">
+          <span>👉 YOUR TURN! <span id="chatTurnPhase" style="font-weight: 500;"></span></span>
+          <span class="chat-turn-cta">Back to Game →</span>
+        </button>
+
+        <div class="chat-feed-wrap">
+          <div id="chatMessages" class="chat-messages">
+            <div id="chatEmpty" class="chat-empty">💬 Say hi to the table! Switch back to <strong>🃏 Game</strong> anytime — we'll alert you right here if it becomes your turn.</div>
+          </div>
+          <button id="chatJumpBottomBtn" type="button" class="chat-jump-btn" hidden onclick="scrollChatToBottom(true)">↓ New messages</button>
+        </div>
+        <div id="chatErr" class="chat-err" hidden></div>
+
+        <div id="chatQuickChips" class="chat-chips">
+          <button type="button" class="chip-react" onclick="sendChat('👋 Hi!', 'reaction')">👋 Hi!</button>
+          <button type="button" class="chip-react" onclick="sendChat('🍀 Lucky!', 'reaction')">🍀 Lucky!</button>
+          <button type="button" class="chip-react" onclick="sendChat('😱 Close!', 'reaction')">😱 Close!</button>
+          <button type="button" class="chip-react" onclick="sendChat('👏 GG!', 'reaction')">👏 GG!</button>
+          <button type="button" class="chip-react" onclick="sendChat('🎉 Nice!', 'reaction')">🎉 Nice!</button>
+        </div>
+
+        <form id="chatComposer" class="chat-composer" onsubmit="submitChatForm(event)">
+          <input id="chatInput" type="text" maxlength="160" enterkeyhint="send" autocomplete="off" placeholder="Message players at the table...">
+          <button id="chatSendBtn" type="submit" class="btn-green chat-send-btn">Send</button>
+        </form>
+        <div id="chatReadOnlyHint" class="chat-readonly" hidden>Join the game on the Game tab to send messages.</div>
+      </section>
+    </main>
   </div>
 
   <script>
@@ -159,31 +390,294 @@
     const NEW_PLAYER_OPTION = '__NEW__';
     let wasMyTurn = false;
     let isSubmitting = false;
+    let isRefreshing = false;
+    let isSendingChat = false;
     let botOptionsLoaded = false;
     let lastNameOptionsKey = '';
+    let activeTab = 'game';
+    let currentChatEpoch = '';
+    let lastRenderedChatId = 0;
+    let lastSeenChatId = 0;
+    let toastTimer = null;
+    let chatErrTimer = null;
+    let sharedAudioCtx = null;
+
+    // Differential DOM keys prevent 750ms polling from dropping touch taps!
+    let lastLobbyRosterKey = '';
+    let lastLeaderboardKey = '';
+    let lastPlayersBarKey = '';
+    let lastHandKey = '';
+    let lastMovesKey = '';
+    let lastArenaHandsKey = '';
+    let lastWinBoxKey = '';
+
+    // Keep height synced cleanly with iOS Safari's visualViewport when keyboard opens.
+    function syncViewportHeight() {
+      const h = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+      document.documentElement.style.setProperty('--app-h', `${Math.round(h)}px`);
+      if (window.scrollY !== 0) window.scrollTo(0, 0);
+      if (activeTab === 'chat') {
+        const box = document.getElementById('chatMessages');
+        const input = document.getElementById('chatInput');
+        if (box && (document.activeElement === input || (box.scrollHeight - box.scrollTop - box.clientHeight) < 80)) {
+          requestAnimationFrame(() => { box.scrollTop = box.scrollHeight; });
+        }
+      }
+    }
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', syncViewportHeight);
+      window.visualViewport.addEventListener('scroll', syncViewportHeight);
+    }
+    window.addEventListener('resize', syncViewportHeight);
+    syncViewportHeight();
+
+    // Unlock Web Audio on first user touch so iOS Safari allows turn chimes from chat!
+    function unlockAudio() {
+      try {
+        const AudioCls = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCls) return;
+        if (!sharedAudioCtx) sharedAudioCtx = new AudioCls();
+        if (sharedAudioCtx.state === 'suspended') sharedAudioCtx.resume();
+      } catch (e) {}
+    }
+    window.addEventListener('pointerdown', unlockAudio, {once: true});
 
     function notifyMyTurn() {
       if (navigator.vibrate) {
         navigator.vibrate([200, 100, 200]);
       }
       try {
-        const ctx = new (window.AudioContext || window.webkitAudioContext)();
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
+        const AudioCls = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCls) return;
+        if (!sharedAudioCtx) sharedAudioCtx = new AudioCls();
+        if (sharedAudioCtx.state === 'suspended') sharedAudioCtx.resume();
+        const osc = sharedAudioCtx.createOscillator();
+        const gain = sharedAudioCtx.createGain();
         osc.type = 'sine';
-        osc.frequency.setValueAtTime(587.33, ctx.currentTime);
-        osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.15);
-        gain.gain.setValueAtTime(0.15, ctx.currentTime);
-        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.4);
+        osc.frequency.setValueAtTime(587.33, sharedAudioCtx.currentTime);
+        osc.frequency.exponentialRampToValueAtTime(880, sharedAudioCtx.currentTime + 0.15);
+        gain.gain.setValueAtTime(0.15, sharedAudioCtx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, sharedAudioCtx.currentTime + 0.4);
         osc.connect(gain);
-        gain.connect(ctx.destination);
+        gain.connect(sharedAudioCtx.destination);
         osc.start();
-        osc.stop(ctx.currentTime + 0.4);
+        osc.stop(sharedAudioCtx.currentTime + 0.4);
       } catch (e) {}
     }
 
     function colorClass(label) {
       return (label.includes('♥') || label.includes('♦')) ? 'red' : '';
+    }
+
+    function switchTab(tab) {
+      activeTab = (tab === 'chat') ? 'chat' : 'game';
+      const isChat = (activeTab === 'chat');
+      const gamePane = document.getElementById('gamePane');
+      const chatPane = document.getElementById('chatPane');
+
+      gamePane.classList.toggle('pane-active', !isChat);
+      chatPane.classList.toggle('pane-active', isChat);
+      gamePane.setAttribute('aria-hidden', String(isChat));
+      chatPane.setAttribute('aria-hidden', String(!isChat));
+
+      document.getElementById('tabGameBtn').classList.toggle('seg-active', !isChat);
+      document.getElementById('tabChatBtn').classList.toggle('seg-active', isChat);
+
+      if (isChat) {
+        lastSeenChatId = Math.max(lastSeenChatId, lastRenderedChatId);
+        saveSeenChatId();
+        document.getElementById('chatUnreadBadge').hidden = true;
+        hideChatToast();
+        scrollChatToBottom(false);
+      } else {
+        document.getElementById('chatInput').blur();
+      }
+    }
+
+    function saveSeenChatId() {
+      try {
+        sessionStorage.setItem(`gofish_seen_${currentChatEpoch}`, String(lastSeenChatId));
+      } catch (e) {}
+    }
+
+    function loadSeenChatId(epoch) {
+      try {
+        const val = Number(sessionStorage.getItem(`gofish_seen_${epoch}`) || '0');
+        return Number.isFinite(val) ? val : 0;
+      } catch (e) {
+        return 0;
+      }
+    }
+
+    function hideChatToast() {
+      if (toastTimer) {
+        clearTimeout(toastTimer);
+        toastTimer = null;
+      }
+      document.getElementById('chatPreviewToast').hidden = true;
+    }
+
+    function showChatToast(msg) {
+      const el = document.getElementById('chatPreviewToast');
+      el.innerText = `💬 ${msg.sender}: ${msg.text}`;
+      el.hidden = false;
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => { el.hidden = true; }, 3500);
+    }
+
+    function scrollChatToBottom(smooth) {
+      const box = document.getElementById('chatMessages');
+      if (smooth) {
+        box.scrollTo({top: box.scrollHeight, behavior: 'smooth'});
+      } else {
+        box.scrollTop = box.scrollHeight;
+      }
+      document.getElementById('chatJumpBottomBtn').hidden = true;
+    }
+
+    function showChatError(msg) {
+      const el = document.getElementById('chatErr');
+      if (chatErrTimer) {
+        clearTimeout(chatErrTimer);
+        chatErrTimer = null;
+      }
+      if (!msg) {
+        el.hidden = true;
+        el.innerText = '';
+        return;
+      }
+      el.innerText = msg;
+      el.hidden = false;
+      chatErrTimer = setTimeout(() => { el.hidden = true; }, 2500);
+    }
+
+    async function sendChat(text, kind = 'text') {
+      const clean = (text || '').trim();
+      if (!clean || isSendingChat) return;
+      isSendingChat = true;
+      const sendBtn = document.getElementById('chatSendBtn');
+      if (sendBtn) sendBtn.disabled = true;
+      showChatError('');
+      try {
+        const res = await fetch('/chat' + queryStr, {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({text: clean, kind})
+        });
+        const result = await res.json();
+        if (!result.ok) {
+          showChatError(result.error || 'Could not send message.');
+          return;
+        }
+        if (kind === 'text') {
+          document.getElementById('chatInput').value = '';
+        }
+        refresh();
+      } catch (e) {
+        showChatError('Connection error — try again.');
+      } finally {
+        isSendingChat = false;
+        if (sendBtn) sendBtn.disabled = false;
+      }
+    }
+
+    function submitChatForm(event) {
+      event.preventDefault();
+      const input = document.getElementById('chatInput');
+      sendChat(input.value, 'text');
+    }
+
+    function buildChatBubbleNode(m) {
+      const row = document.createElement('div');
+      if (m.kind === 'system') {
+        row.className = 'bubble-row system';
+        const b = document.createElement('div');
+        b.className = 'bubble';
+        b.textContent = m.text;
+        row.appendChild(b);
+        return row;
+      }
+      row.className = 'bubble-row ' + (m.is_self ? 'self' : 'other') + (m.kind === 'reaction' ? ' reaction' : '');
+      const meta = document.createElement('div');
+      meta.className = 'bubble-meta';
+      meta.textContent = (m.is_self ? 'You' : m.sender) + (m.ts ? ` · ${m.ts}` : '');
+      const bubble = document.createElement('div');
+      bubble.className = 'bubble';
+      bubble.textContent = m.text;
+      row.appendChild(meta);
+      row.appendChild(bubble);
+      return row;
+    }
+
+    function renderChatIncremental(data) {
+      const box = document.getElementById('chatMessages');
+      const canSend = Boolean(data.chat_can_send);
+      document.getElementById('chatComposer').hidden = !canSend;
+      document.getElementById('chatQuickChips').hidden = !canSend;
+      const roHint = document.getElementById('chatReadOnlyHint');
+      roHint.hidden = canSend;
+      if (!canSend) {
+        roHint.textContent = data.started
+          ? 'Spectating — only joined players can send messages.'
+          : 'Join the game on the Game tab to chat with the table.';
+      }
+
+      if (data.chat_epoch !== currentChatEpoch) {
+        currentChatEpoch = data.chat_epoch || 'default';
+        lastRenderedChatId = 0;
+        lastSeenChatId = loadSeenChatId(currentChatEpoch);
+        box.textContent = '';
+        const empty = document.createElement('div');
+        empty.id = 'chatEmpty';
+        empty.className = 'chat-empty';
+        empty.innerHTML = '💬 Say hi to the table! Switch back to <strong>🃏 Game</strong> anytime — we\'ll alert you right here if it becomes your turn.';
+        box.appendChild(empty);
+      }
+
+      const messages = data.chat_messages || [];
+      const fresh = messages.filter((m) => m.id > lastRenderedChatId);
+      if (fresh.length > 0) {
+        const emptyEl = document.getElementById('chatEmpty');
+        if (emptyEl) emptyEl.remove();
+
+        const nearBottom = (box.scrollHeight - box.scrollTop - box.clientHeight) < 56;
+        let sentBySelf = false;
+        let newestOther = null;
+        const frag = document.createDocumentFragment();
+        fresh.forEach((m) => {
+          frag.appendChild(buildChatBubbleNode(m));
+          lastRenderedChatId = Math.max(lastRenderedChatId, m.id);
+          if (m.is_self) sentBySelf = true;
+          else if (m.kind !== 'system') newestOther = m;
+        });
+        box.appendChild(frag);
+
+        if (nearBottom || sentBySelf) {
+          box.scrollTop = box.scrollHeight;
+          document.getElementById('chatJumpBottomBtn').hidden = true;
+        } else if (activeTab === 'chat') {
+          document.getElementById('chatJumpBottomBtn').hidden = false;
+        }
+
+        if (activeTab === 'game' && newestOther && newestOther.id > lastSeenChatId) {
+          showChatToast(newestOther);
+        }
+      }
+
+      if (activeTab === 'chat') {
+        lastSeenChatId = Math.max(lastSeenChatId, data.chat_latest_id || lastRenderedChatId);
+        saveSeenChatId();
+        document.getElementById('chatUnreadBadge').hidden = true;
+      } else {
+        const unread = messages.filter(
+          (m) => m.id > lastSeenChatId && !m.is_self && m.kind !== 'system'
+        ).length;
+        const badge = document.getElementById('chatUnreadBadge');
+        badge.hidden = (unread === 0);
+        if (unread > 0) {
+          badge.textContent = unread > 9 ? '9+' : String(unread);
+        }
+      }
     }
 
     async function post(url, body = {}) {
@@ -277,6 +771,10 @@
         return;
       }
       box.style.display = 'block';
+      const key = JSON.stringify(entries);
+      if (key === lastLeaderboardKey) return;
+      lastLeaderboardKey = key;
+
       body.innerHTML = '';
       entries.forEach((entry, idx) => {
         const tr = document.createElement('tr');
@@ -507,229 +1005,269 @@
     }
 
     async function refresh() {
-      const res = await fetch('/state' + queryStr);
-      const data = await res.json();
+      if (isRefreshing) return;
+      isRefreshing = true;
+      try {
+        const res = await fetch('/state' + queryStr);
+        const data = await res.json();
 
-      populateBotOptions(data.bot_options);
-      document.getElementById('datasetBadge').innerText = `${data.saved_games} games`;
-      document.getElementById('stopGameBtn').style.display = data.started ? 'inline-block' : 'none';
+        populateBotOptions(data.bot_options);
+        document.getElementById('datasetBadge').innerText = `${data.saved_games} games`;
+        document.getElementById('stopGameBtn').style.display = data.started ? 'inline-block' : 'none';
 
-      if (!data.started) {
-        document.getElementById('lobbyBox').style.display = 'block';
-        document.getElementById('gameArea').style.display = 'none';
-        document.getElementById('lobbyInfo').innerText = `Players joined: ${data.joined_count} / 4 — ${data.log}`;
+        const isMyTurn = Boolean(data.started && !data.winner && data.turn === data.my_player);
+        document.getElementById('turnTabDot').hidden = !isMyTurn;
+        document.getElementById('chatTurnBanner').hidden = !isMyTurn;
+        if (isMyTurn) {
+          document.getElementById('chatTurnPhase').textContent =
+            data.phase === 'DRAW' ? 'Pick Hidden or Shown card!' : 'Tap a card to put down!';
+        }
+        if (isMyTurn && !wasMyTurn) {
+          notifyMyTurn();
+        }
+        wasMyTurn = isMyTurn;
 
-        const rosterEl = document.getElementById('lobbyRoster');
-        rosterEl.innerHTML = '';
-        (data.players || []).forEach((p) => {
-          const chip = document.createElement('span');
-          chip.className = 'chip';
-          const label = document.createElement('span');
-          label.innerText = (p.is_bot ? '🤖 ' : '🧑 ') + p.name;
-          chip.appendChild(label);
-          const eloTag = document.createElement('span');
-          eloTag.className = 'chip-elo';
-          eloTag.innerText = `(${Math.round(p.elo)})`;
-          chip.appendChild(eloTag);
-          if (p.is_bot) {
-            const rm = document.createElement('button');
-            rm.className = 'chip-remove';
-            rm.innerText = '×';
-            rm.title = 'Remove computer player';
-            rm.onclick = () => post('/remove_bot', {bot_id: p.id});
-            chip.appendChild(rm);
+        renderChatIncremental(data);
+
+        if (!data.started) {
+          document.getElementById('lobbyBox').style.display = 'block';
+          document.getElementById('gameArea').style.display = 'none';
+          document.getElementById('lobbyInfo').innerText = `Players joined: ${data.joined_count} / 4 — ${data.log}`;
+
+          const rosterKey = JSON.stringify(data.players || []);
+          if (rosterKey !== lastLobbyRosterKey) {
+            lastLobbyRosterKey = rosterKey;
+            const rosterEl = document.getElementById('lobbyRoster');
+            rosterEl.innerHTML = '';
+            (data.players || []).forEach((p) => {
+              const chip = document.createElement('span');
+              chip.className = 'chip';
+              const label = document.createElement('span');
+              label.innerText = (p.is_bot ? '🤖 ' : '🧑 ') + p.name;
+              chip.appendChild(label);
+              const eloTag = document.createElement('span');
+              eloTag.className = 'chip-elo';
+              eloTag.innerText = `(${Math.round(p.elo)})`;
+              chip.appendChild(eloTag);
+              if (p.is_bot) {
+                const rm = document.createElement('button');
+                rm.className = 'chip-remove';
+                rm.innerText = '×';
+                rm.title = 'Remove computer player';
+                rm.onclick = () => post('/remove_bot', {bot_id: p.id});
+                chip.appendChild(rm);
+              }
+              rosterEl.appendChild(chip);
+            });
           }
-          rosterEl.appendChild(chip);
-        });
 
-        const joinControls = document.getElementById('joinControls');
-        const joinBtn = document.getElementById('joinBtn');
-        const idText = document.getElementById('myIdentity');
-        if (data.my_player !== null) {
-          idText.innerText = `✅ You joined as: ${data.my_name}`;
-          joinControls.style.display = 'none';
-        } else {
-          idText.innerText = `Not joined yet (${data.my_ip})`;
-          joinControls.style.display = 'block';
-          updateNameDropdown(data.saved_human_names, data.player_names);
-          joinBtn.disabled = data.joined_count >= 4;
+          const joinControls = document.getElementById('joinControls');
+          const joinBtn = document.getElementById('joinBtn');
+          const idText = document.getElementById('myIdentity');
+          if (data.my_player !== null) {
+            idText.innerText = `✅ You joined as: ${data.my_name}`;
+            joinControls.style.display = 'none';
+          } else {
+            idText.innerText = `Not joined yet (${data.my_ip})`;
+            joinControls.style.display = 'block';
+            updateNameDropdown(data.saved_human_names, data.player_names);
+            joinBtn.disabled = data.joined_count >= 4;
+          }
+
+          renderLeaderboard(data.leaderboard, true);
+
+          document.getElementById('addBotBtn').disabled = data.joined_count >= 4;
+          document.getElementById('quickPlayBtn').style.display =
+            (data.joined_count === 0 || (data.joined_count === 1 && data.my_player !== null))
+              ? 'inline-block' : 'none';
+
+          const startBtn = document.getElementById('startBtn');
+          startBtn.disabled = data.joined_count < 2;
+          startBtn.innerText = data.joined_count >= 2 ? `Start Game (${data.joined_count} Players)` : 'Start Game (Need 2+)';
+          return;
         }
 
-        renderLeaderboard(data.leaderboard, true);
+        document.getElementById('lobbyBox').style.display = 'none';
+        renderLeaderboard(data.leaderboard, false);
+        document.getElementById('gameArea').style.display = 'block';
 
-        document.getElementById('addBotBtn').disabled = data.joined_count >= 4;
-        document.getElementById('quickPlayBtn').style.display =
-          (data.joined_count === 0 || (data.joined_count === 1 && data.my_player !== null))
-            ? 'inline-block' : 'none';
+        const badge = document.getElementById('lockedPlayerBadge');
+        const mySeat = (data.my_player !== null && data.players) ? data.players[data.my_player] : null;
+        badge.innerText = mySeat
+          ? `🔒 Playing as ${data.my_name} (Elo ${Math.round(mySeat.elo)})`
+          : (data.is_bot_arena ? `🏟️ Spectating Bot-vs-Bot Arena` : `👀 Spectating (Game already started)`);
 
-        const startBtn = document.getElementById('startBtn');
-        startBtn.disabled = data.joined_count < 2;
-        startBtn.innerText = data.joined_count >= 2 ? `Start Game (${data.joined_count} Players)` : 'Start Game (Need 2+)';
-        return;
-      }
-
-      document.getElementById('lobbyBox').style.display = 'none';
-      renderLeaderboard(data.leaderboard, false);
-      document.getElementById('gameArea').style.display = 'block';
-
-      const badge = document.getElementById('lockedPlayerBadge');
-      const mySeat = (data.my_player !== null && data.players) ? data.players[data.my_player] : null;
-      badge.innerText = mySeat
-        ? `🔒 Playing as ${data.my_name} (Elo ${Math.round(mySeat.elo)})`
-        : (data.is_bot_arena ? `🏟️ Spectating Bot-vs-Bot Arena` : `👀 Spectating (Game already started)`);
-
-      const hasAnyBot = (data.players || []).some((p) => p.is_bot);
-      document.getElementById('botArenaBar').style.display = hasAnyBot ? 'block' : 'none';
-      ['slow', 'normal', 'fast'].forEach((sp) => {
-        const btn = document.getElementById('speed' + sp[0].toUpperCase() + sp.slice(1));
-        if (btn) btn.className = 'speed-btn' + (data.bot_speed === sp ? ' speed-btn-active' : '');
-      });
-
-      const brainBox = document.getElementById('botBrainBox');
-      if (data.bot_thought) {
-        brainBox.style.display = 'block';
-        brainBox.innerText = '🧠 Bot Brain — ' + data.bot_thought;
-      } else {
-        brainBox.style.display = 'none';
-      }
-
-      document.getElementById('myHandBox').style.display = data.my_player !== null ? 'block' : 'none';
-      const arenaBox = document.getElementById('arenaHandsBox');
-      const arenaList = document.getElementById('arenaHandsList');
-      if (data.is_bot_arena && data.arena_hands && data.arena_hands.length) {
-        arenaBox.style.display = 'block';
-        arenaList.innerHTML = '';
-        data.arena_hands.forEach((ah) => {
-          const wrap = document.createElement('div');
-          wrap.className = 'arena-hand';
-          const title = document.createElement('div');
-          title.style.fontSize = '13px';
-          title.style.color = '#a8dadc';
-          title.innerText = '🤖 ' + ah.name;
-          wrap.appendChild(title);
-          ah.cards.forEach((lbl) => {
-            const c = document.createElement('div');
-            c.className = 'card card-sm ' + colorClass(lbl);
-            c.innerText = lbl;
-            wrap.appendChild(c);
-          });
-          arenaList.appendChild(wrap);
+        const hasAnyBot = (data.players || []).some((p) => p.is_bot);
+        document.getElementById('botArenaBar').style.display = hasAnyBot ? 'block' : 'none';
+        ['slow', 'normal', 'fast'].forEach((sp) => {
+          const btn = document.getElementById('speed' + sp[0].toUpperCase() + sp.slice(1));
+          if (btn) btn.className = 'speed-btn' + (data.bot_speed === sp ? ' speed-btn-active' : '');
         });
-      } else {
-        arenaBox.style.display = 'none';
-      }
 
-      const playersBar = document.getElementById('gamePlayersBar');
-      playersBar.innerHTML = '';
-      (data.players || []).forEach((p, idx) => {
-        const chip = document.createElement('span');
-        const isActive = (!data.winner && data.turn === idx);
-        chip.className = 'chip' + (isActive ? ' chip-active' : '');
-        const label = document.createElement('span');
-        label.innerText = (isActive ? '▶ ' : '') + (p.is_bot ? '🤖 ' : '🧑 ') + p.name;
-        chip.appendChild(label);
-        const eloTag = document.createElement('span');
-        eloTag.className = 'chip-elo';
-        eloTag.innerText = `(${Math.round(p.elo)})`;
-        chip.appendChild(eloTag);
-        playersBar.appendChild(chip);
-      });
+        const brainBox = document.getElementById('botBrainBox');
+        if (data.bot_thought) {
+          brainBox.style.display = 'block';
+          brainBox.innerText = '🧠 Bot Brain — ' + data.bot_thought;
+        } else {
+          brainBox.style.display = 'none';
+        }
 
-      document.getElementById('log').innerText = data.log;
-      document.getElementById('deckCount').innerText = `(${data.deck_count} left)`;
-
-      const shownEl = document.getElementById('shownCard');
-      shownEl.innerText = data.shown;
-      shownEl.className = 'card ' + colorClass(data.shown);
-
-      const statusEl = document.getElementById('status');
-      const winBox = document.getElementById('winningHandBox');
-      const rematchBox = document.getElementById('rematchBox');
-      const isMyTurn = Boolean(data.started && !data.winner && data.turn === data.my_player);
-      if (isMyTurn && !wasMyTurn) {
-        notifyMyTurn();
-      }
-      wasMyTurn = isMyTurn;
-
-      rematchBox.style.display = data.winner ? 'block' : 'none';
-      renderEloBanner(data.elo_updates);
-      renderDealAnalysis(data.winner ? data.deal_analysis : null);
-
-      if (data.winner === 'Draw') {
-        statusEl.innerText = "🤝 Draw Game";
-        winBox.style.display = 'none';
-      } else if (data.winner) {
-        statusEl.innerText = `🏆 ${data.winner} Wins!`;
-        winBox.style.display = 'block';
-        document.getElementById('winningHandLabel').innerText = `${data.winner}'s Winning Hand:`;
-        const winCardsEl = document.getElementById('winningHandCards');
-        winCardsEl.innerHTML = '';
-        const sets = (data.winning_sets && data.winning_sets.length === 2)
-          ? data.winning_sets
-          : [data.winning_hand];
-        sets.forEach((cardSet, setIdx) => {
-          if (setIdx > 0) {
-            const sep = document.createElement('span');
-            sep.className = 'set-sep';
-            winCardsEl.appendChild(sep);
+        document.getElementById('myHandBox').style.display = data.my_player !== null ? 'block' : 'none';
+        const arenaBox = document.getElementById('arenaHandsBox');
+        const arenaList = document.getElementById('arenaHandsList');
+        if (data.is_bot_arena && data.arena_hands && data.arena_hands.length) {
+          arenaBox.style.display = 'block';
+          const arenaKey = JSON.stringify(data.arena_hands);
+          if (arenaKey !== lastArenaHandsKey) {
+            lastArenaHandsKey = arenaKey;
+            arenaList.innerHTML = '';
+            data.arena_hands.forEach((ah) => {
+              const wrap = document.createElement('div');
+              wrap.className = 'arena-hand';
+              const title = document.createElement('div');
+              title.style.fontSize = '13px';
+              title.style.color = '#a8dadc';
+              title.innerText = '🤖 ' + ah.name;
+              wrap.appendChild(title);
+              ah.cards.forEach((lbl) => {
+                const c = document.createElement('div');
+                c.className = 'card card-sm ' + colorClass(lbl);
+                c.innerText = lbl;
+                wrap.appendChild(c);
+              });
+              arenaList.appendChild(wrap);
+            });
           }
-          cardSet.forEach((label) => {
+        } else {
+          arenaBox.style.display = 'none';
+        }
+
+        const playersKey = JSON.stringify({players: data.players, turn: data.turn, winner: data.winner});
+        if (playersKey !== lastPlayersBarKey) {
+          lastPlayersBarKey = playersKey;
+          const playersBar = document.getElementById('gamePlayersBar');
+          playersBar.innerHTML = '';
+          (data.players || []).forEach((p, idx) => {
+            const chip = document.createElement('span');
+            const isActive = (!data.winner && data.turn === idx);
+            chip.className = 'chip' + (isActive ? ' chip-active' : '');
+            const label = document.createElement('span');
+            label.innerText = (isActive ? '▶ ' : '') + (p.is_bot ? '🤖 ' : '🧑 ') + p.name;
+            chip.appendChild(label);
+            const eloTag = document.createElement('span');
+            eloTag.className = 'chip-elo';
+            eloTag.innerText = `(${Math.round(p.elo)})`;
+            chip.appendChild(eloTag);
+            playersBar.appendChild(chip);
+          });
+        }
+
+        document.getElementById('log').innerText = data.log;
+        document.getElementById('deckCount').innerText = `(${data.deck_count} left)`;
+
+        const shownEl = document.getElementById('shownCard');
+        shownEl.innerText = data.shown;
+        shownEl.className = 'card ' + colorClass(data.shown);
+
+        const statusEl = document.getElementById('status');
+        const winBox = document.getElementById('winningHandBox');
+        const rematchBox = document.getElementById('rematchBox');
+
+        rematchBox.style.display = data.winner ? 'block' : 'none';
+        renderEloBanner(data.elo_updates);
+        renderDealAnalysis(data.winner ? data.deal_analysis : null);
+
+        if (data.winner === 'Draw') {
+          statusEl.innerText = "🤝 Draw Game";
+          winBox.style.display = 'none';
+        } else if (data.winner) {
+          statusEl.innerText = `🏆 ${data.winner} Wins!`;
+          winBox.style.display = 'block';
+          const winKey = JSON.stringify({w: data.winner, s: data.winning_sets, h: data.winning_hand});
+          if (winKey !== lastWinBoxKey) {
+            lastWinBoxKey = winKey;
+            document.getElementById('winningHandLabel').innerText = `${data.winner}'s Winning Hand:`;
+            const winCardsEl = document.getElementById('winningHandCards');
+            winCardsEl.innerHTML = '';
+            const sets = (data.winning_sets && data.winning_sets.length === 2)
+              ? data.winning_sets
+              : [data.winning_hand];
+            sets.forEach((cardSet, setIdx) => {
+              if (setIdx > 0) {
+                const sep = document.createElement('span');
+                sep.className = 'set-sep';
+                winCardsEl.appendChild(sep);
+              }
+              cardSet.forEach((label) => {
+                const div = document.createElement('div');
+                div.className = 'card card-sm ' + colorClass(label);
+                div.innerText = label;
+                winCardsEl.appendChild(div);
+              });
+            });
+          }
+        } else {
+          winBox.style.display = 'none';
+          if (data.turn === data.my_player) {
+            statusEl.innerText = data.phase === 'DRAW'
+              ? "👉 YOUR TURN: Pick Hidden or Shown card!"
+              : "👉 YOUR TURN: Tap a card in your hand to put down!";
+          } else {
+            statusEl.innerText = `⏳ Waiting for ${data.turn_name}...`;
+          }
+        }
+
+        const canDiscard = Boolean(!data.winner && data.turn === data.my_player && data.phase === 'DISCARD');
+        document.getElementById('handPrompt').innerText = canDiscard
+          ? "Your Hand (Tap a card to put it down):"
+          : "Your Hand (Tap a card to move it to the front of your hand):";
+
+        const handKey = JSON.stringify({hand: data.hand, canDiscard, lock: data.forbidden_discard_idx});
+        if (handKey !== lastHandKey) {
+          lastHandKey = handKey;
+          const handEl = document.getElementById('hand');
+          handEl.innerHTML = '';
+          data.hand.forEach((label, idx) => {
             const div = document.createElement('div');
-            div.className = 'card card-sm ' + colorClass(label);
+            const isLocked = canDiscard && data.forbidden_discard_idx === idx;
+            div.className = 'card ' + colorClass(label) + (isLocked ? ' card-locked' : '');
             div.innerText = label;
-            winCardsEl.appendChild(div);
+            if (isLocked) {
+              div.title = 'Just picked from Shown — pick a different card to put down';
+            }
+            div.onclick = () => {
+              if (isLocked) {
+                document.getElementById('actionHint').innerText =
+                  'Cannot put down the exact card you just picked from Shown.';
+                return;
+              }
+              canDiscard ? post('/discard', {index: idx}) : post('/reorder', {index: idx});
+            };
+            handEl.appendChild(div);
           });
-        });
-      } else {
-        winBox.style.display = 'none';
-        if (data.turn === data.my_player) {
-          statusEl.innerText = data.phase === 'DRAW'
-            ? "👉 YOUR TURN: Pick Hidden or Shown card!"
-            : "👉 YOUR TURN: Tap a card in your hand to put down!";
-        } else {
-          statusEl.innerText = `⏳ Waiting for ${data.turn_name}...`;
         }
-      }
 
-      const canDiscard = Boolean(!data.winner && data.turn === data.my_player && data.phase === 'DISCARD');
-      document.getElementById('handPrompt').innerText = canDiscard
-        ? "Your Hand (Tap a card to put it down):"
-        : "Your Hand (Tap a card to move it to the front of your hand):";
-
-      const handEl = document.getElementById('hand');
-      handEl.innerHTML = '';
-      data.hand.forEach((label, idx) => {
-        const div = document.createElement('div');
-        const isLocked = canDiscard && data.forbidden_discard_idx === idx;
-        div.className = 'card ' + colorClass(label) + (isLocked ? ' card-locked' : '');
-        div.innerText = label;
-        if (isLocked) {
-          div.title = 'Just picked from Shown — pick a different card to put down';
-        }
-        div.onclick = () => {
-          if (isLocked) {
-            document.getElementById('actionHint').innerText =
-              'Cannot put down the exact card you just picked from Shown.';
-            return;
+        const moves = data.recent_moves || [];
+        const movesBox = document.getElementById('recentMovesBox');
+        if (moves.length > 0) {
+          movesBox.style.display = 'block';
+          const movesKey = JSON.stringify(moves);
+          if (movesKey !== lastMovesKey) {
+            lastMovesKey = movesKey;
+            const movesList = document.getElementById('recentMovesList');
+            movesList.innerHTML = '';
+            moves.slice().reverse().forEach((entry) => {
+              const li = document.createElement('li');
+              li.innerText = entry;
+              movesList.appendChild(li);
+            });
           }
-          canDiscard ? post('/discard', {index: idx}) : post('/reorder', {index: idx});
-        };
-        handEl.appendChild(div);
-      });
-
-      const moves = data.recent_moves || [];
-      const movesBox = document.getElementById('recentMovesBox');
-      const movesList = document.getElementById('recentMovesList');
-      if (moves.length > 0) {
-        movesBox.style.display = 'block';
-        movesList.innerHTML = '';
-        moves.slice().reverse().forEach((entry) => {
-          const li = document.createElement('li');
-          li.innerText = entry;
-          movesList.appendChild(li);
-        });
-      } else {
-        movesBox.style.display = 'none';
+        } else {
+          lastMovesKey = '';
+          movesBox.style.display = 'none';
+        }
+      } finally {
+        isRefreshing = false;
       }
     }
 
