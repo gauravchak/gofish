@@ -208,6 +208,15 @@
       border-top: 1px solid rgba(255,255,255,0.12);
     }
     .chat-err { color: #ff8fa3; font-size: 12px; min-height: 16px; padding: 2px 10px; }
+    .chat-privacy-bar {
+      flex-shrink: 0; display: flex; justify-content: space-between; align-items: center;
+      padding: 5px 12px; font-size: 11px; color: #a8dadc;
+      background: rgba(0, 0, 0, 0.22); border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .chat-clear-btn {
+      background: rgba(255,255,255,0.12); color: #ffd166; font-size: 11px;
+      padding: 3px 9px; min-height: 26px; border-radius: 10px; margin: 0; font-weight: 600;
+    }
 
     /* Compact phone tuning (375px - 480px) */
     @media (max-width: 480px) {
@@ -353,8 +362,12 @@
         </div>
       </section>
 
-      <!-- PANE 2: MOBILE-FIRST GAME CHAT -->
+      <!-- PANE 2: MOBILE-FIRST GAME CHAT (WhatsApp-style: device-only storage) -->
       <section id="chatPane" class="pane" aria-hidden="true">
+        <div class="chat-privacy-bar">
+          <span>🔒 Saved only on your device (never stored on server)</span>
+          <button type="button" class="chat-clear-btn" onclick="clearLocalChat()">Clear</button>
+        </div>
         <button id="chatTurnBanner" type="button" class="chat-turn-banner" hidden onclick="switchTab('game')">
           <span>👉 YOUR TURN! <span id="chatTurnPhase" style="font-weight: 500;"></span></span>
           <span class="chat-turn-cta">Back to Game →</span>
@@ -396,8 +409,11 @@
     let lastNameOptionsKey = '';
     let activeTab = 'game';
     let currentChatEpoch = '';
-    let lastRenderedChatId = 0;
-    let lastSeenChatId = 0;
+    let currentChatScope = '';
+    let localChatMessages = [];
+    let renderedChatKeys = new Set();
+    let seenChatKeys = new Set();
+    let unreadChatCount = 0;
     let toastTimer = null;
     let chatErrTimer = null;
     let sharedAudioCtx = null;
@@ -484,9 +500,7 @@
       document.getElementById('tabChatBtn').classList.toggle('seg-active', isChat);
 
       if (isChat) {
-        lastSeenChatId = Math.max(lastSeenChatId, lastRenderedChatId);
-        saveSeenChatId();
-        document.getElementById('chatUnreadBadge').hidden = true;
+        markAllChatSeen();
         hideChatToast();
         scrollChatToBottom(false);
       } else {
@@ -494,19 +508,82 @@
       }
     }
 
-    function saveSeenChatId() {
+    function chatStorageKey(scope) {
+      return `gofish_device_chat_v1_${scope}`;
+    }
+
+    function loadDeviceChat(scope) {
       try {
-        sessionStorage.setItem(`gofish_seen_${currentChatEpoch}`, String(lastSeenChatId));
+        const raw = localStorage.getItem(chatStorageKey(scope));
+        const parsed = raw ? JSON.parse(raw) : [];
+        return Array.isArray(parsed) ? parsed.slice(-120) : [];
+      } catch (e) {
+        return [];
+      }
+    }
+
+    function saveDeviceChat() {
+      if (!currentChatScope) return;
+      try {
+        localStorage.setItem(
+          chatStorageKey(currentChatScope),
+          JSON.stringify(localChatMessages.slice(-120))
+        );
       } catch (e) {}
     }
 
-    function loadSeenChatId(epoch) {
+    function loadSeenKeys(scope) {
       try {
-        const val = Number(sessionStorage.getItem(`gofish_seen_${epoch}`) || '0');
-        return Number.isFinite(val) ? val : 0;
+        const raw = localStorage.getItem(`gofish_seen_keys_v1_${scope}`);
+        const arr = raw ? JSON.parse(raw) : [];
+        return new Set(Array.isArray(arr) ? arr.slice(-200) : []);
       } catch (e) {
-        return 0;
+        return new Set();
       }
+    }
+
+    function saveSeenKeys() {
+      if (!currentChatScope) return;
+      try {
+        localStorage.setItem(
+          `gofish_seen_keys_v1_${currentChatScope}`,
+          JSON.stringify(Array.from(seenChatKeys).slice(-200))
+        );
+      } catch (e) {}
+    }
+
+    function markAllChatSeen() {
+      localChatMessages.forEach((m) => {
+        if (m.key) seenChatKeys.add(m.key);
+      });
+      saveSeenKeys();
+      unreadChatCount = 0;
+      document.getElementById('chatUnreadBadge').hidden = true;
+    }
+
+    function clearLocalChat() {
+      localChatMessages = [];
+      renderedChatKeys = new Set();
+      seenChatKeys = new Set();
+      unreadChatCount = 0;
+      if (currentChatScope) {
+        try {
+          localStorage.removeItem(chatStorageKey(currentChatScope));
+          localStorage.removeItem(`gofish_seen_keys_v1_${currentChatScope}`);
+        } catch (e) {}
+      }
+      resetChatDomEmpty();
+      document.getElementById('chatUnreadBadge').hidden = true;
+    }
+
+    function resetChatDomEmpty() {
+      const box = document.getElementById('chatMessages');
+      box.textContent = '';
+      const empty = document.createElement('div');
+      empty.id = 'chatEmpty';
+      empty.className = 'chat-empty';
+      empty.innerHTML = '💬 Say hi to the table! Chats live <strong>only on your device</strong> — switch back to <strong>🃏 Game</strong> anytime.';
+      box.appendChild(empty);
     }
 
     function hideChatToast() {
@@ -572,7 +649,13 @@
         if (kind === 'text') {
           document.getElementById('chatInput').value = '';
         }
-        refresh();
+        if (result.message) {
+          ingestIncomingMessages(
+            [result.message],
+            currentChatEpoch || 'local',
+            true
+          );
+        }
       } catch (e) {
         showChatError('Connection error — try again.');
       } finally {
@@ -609,8 +692,57 @@
       return row;
     }
 
-    function renderChatIncremental(data) {
+    function ingestIncomingMessages(rawList, epoch, fromSelfSend) {
+      if (!rawList || !rawList.length) return;
       const box = document.getElementById('chatMessages');
+      const emptyEl = document.getElementById('chatEmpty');
+      const nearBottom = (box.scrollHeight - box.scrollTop - box.clientHeight) < 56;
+      let sentBySelf = fromSelfSend;
+      let newestOther = null;
+      const frag = document.createDocumentFragment();
+      let added = 0;
+
+      rawList.forEach((raw) => {
+        const key = raw.key || `${epoch}:${raw.id}`;
+        if (renderedChatKeys.has(key)) return;
+        const msg = {...raw, key};
+        renderedChatKeys.add(key);
+        localChatMessages.push(msg);
+        frag.appendChild(buildChatBubbleNode(msg));
+        added += 1;
+        if (msg.is_self) {
+          seenChatKeys.add(key);
+          sentBySelf = true;
+        } else if (msg.kind !== 'system') {
+          newestOther = msg;
+        } else {
+          seenChatKeys.add(key);
+        }
+      });
+
+      if (!added) return;
+      if (emptyEl) emptyEl.remove();
+      if (localChatMessages.length > 120) {
+        localChatMessages = localChatMessages.slice(-120);
+      }
+      saveDeviceChat();
+      box.appendChild(frag);
+
+      if (nearBottom || sentBySelf) {
+        box.scrollTop = box.scrollHeight;
+        document.getElementById('chatJumpBottomBtn').hidden = true;
+      } else if (activeTab === 'chat') {
+        document.getElementById('chatJumpBottomBtn').hidden = false;
+      }
+
+      if (activeTab === 'chat') {
+        markAllChatSeen();
+      } else if (newestOther && !seenChatKeys.has(newestOther.key)) {
+        showChatToast(newestOther);
+      }
+    }
+
+    function renderChatIncremental(data) {
       const canSend = Boolean(data.chat_can_send);
       document.getElementById('chatComposer').hidden = !canSend;
       document.getElementById('chatQuickChips').hidden = !canSend;
@@ -622,60 +754,54 @@
           : 'Join the game on the Game tab to chat with the table.';
       }
 
-      if (data.chat_epoch !== currentChatEpoch) {
-        currentChatEpoch = data.chat_epoch || 'default';
-        lastRenderedChatId = 0;
-        lastSeenChatId = loadSeenChatId(currentChatEpoch);
-        box.textContent = '';
-        const empty = document.createElement('div');
-        empty.id = 'chatEmpty';
-        empty.className = 'chat-empty';
-        empty.innerHTML = '💬 Say hi to the table! Switch back to <strong>🃏 Game</strong> anytime — we\'ll alert you right here if it becomes your turn.';
-        box.appendChild(empty);
-      }
+      const epoch = data.chat_epoch || 'default';
+      const scope = (data.my_player !== null && data.my_name)
+        ? `player_${data.my_name.toLowerCase()}`
+        : `guest_${epoch}`;
 
-      const messages = data.chat_messages || [];
-      const fresh = messages.filter((m) => m.id > lastRenderedChatId);
-      if (fresh.length > 0) {
-        const emptyEl = document.getElementById('chatEmpty');
-        if (emptyEl) emptyEl.remove();
-
-        const nearBottom = (box.scrollHeight - box.scrollTop - box.clientHeight) < 56;
-        let sentBySelf = false;
-        let newestOther = null;
-        const frag = document.createDocumentFragment();
-        fresh.forEach((m) => {
-          frag.appendChild(buildChatBubbleNode(m));
-          lastRenderedChatId = Math.max(lastRenderedChatId, m.id);
-          if (m.is_self) sentBySelf = true;
-          else if (m.kind !== 'system') newestOther = m;
-        });
-        box.appendChild(frag);
-
-        if (nearBottom || sentBySelf) {
+      if (scope !== currentChatScope) {
+        currentChatScope = scope;
+        localChatMessages = loadDeviceChat(scope);
+        seenChatKeys = loadSeenKeys(scope);
+        renderedChatKeys = new Set();
+        const box = document.getElementById('chatMessages');
+        if (localChatMessages.length > 0) {
+          box.textContent = '';
+          const frag = document.createDocumentFragment();
+          localChatMessages.forEach((m) => {
+            if (m.key) renderedChatKeys.add(m.key);
+            frag.appendChild(buildChatBubbleNode(m));
+          });
+          box.appendChild(frag);
           box.scrollTop = box.scrollHeight;
-          document.getElementById('chatJumpBottomBtn').hidden = true;
-        } else if (activeTab === 'chat') {
-          document.getElementById('chatJumpBottomBtn').hidden = false;
-        }
-
-        if (activeTab === 'game' && newestOther && newestOther.id > lastSeenChatId) {
-          showChatToast(newestOther);
+        } else {
+          resetChatDomEmpty();
         }
       }
+
+      if (currentChatEpoch && epoch !== currentChatEpoch) {
+        if (localChatMessages.length > 0) {
+          ingestIncomingMessages(
+            [{id: `sep_${Date.now()}`, kind: 'system', text: '── New Lobby Session ──', sender: 'Table', is_self: false}],
+            epoch,
+            false
+          );
+        }
+      }
+      currentChatEpoch = epoch;
+
+      ingestIncomingMessages(data.chat_new_messages || [], epoch, false);
 
       if (activeTab === 'chat') {
-        lastSeenChatId = Math.max(lastSeenChatId, data.chat_latest_id || lastRenderedChatId);
-        saveSeenChatId();
-        document.getElementById('chatUnreadBadge').hidden = true;
+        markAllChatSeen();
       } else {
-        const unread = messages.filter(
-          (m) => m.id > lastSeenChatId && !m.is_self && m.kind !== 'system'
+        unreadChatCount = localChatMessages.filter(
+          (m) => m.key && !seenChatKeys.has(m.key) && !m.is_self && m.kind !== 'system'
         ).length;
         const badge = document.getElementById('chatUnreadBadge');
-        badge.hidden = (unread === 0);
-        if (unread > 0) {
-          badge.textContent = unread > 9 ? '9+' : String(unread);
+        badge.hidden = (unreadChatCount === 0);
+        if (unreadChatCount > 0) {
+          badge.textContent = unreadChatCount > 9 ? '9+' : String(unreadChatCount);
         }
       }
     }
