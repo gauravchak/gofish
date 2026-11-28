@@ -140,6 +140,65 @@ class TestFamilyStoreAndElo(unittest.TestCase):
       self.assertEqual(saved['players']['Alice']['elo'], 1016.0)
       self.assertEqual(saved['players']['Tree Bot (1-Level)']['elo'], 984.0)
 
+  def test_luck_adjusted_skill_elo_is_zero_sum_and_idempotent(self):
+    with tempfile.TemporaryDirectory() as tmpdir:
+      store = FamilyStore(os.path.join(tmpdir, 'family.json'))
+      p2 = [
+          {'name': 'Alice', 'type': 'human'},
+          {'name': 'Bob', 'type': 'human'},
+      ]
+      # Alice wins despite an unlucky 20% deal -> big Skill Elo reward (> +20)!
+      d_upset = store.record_deal_analysis('g_upset', p2, winner_idx=0, expected_win_probs=[0.20, 0.80])
+      self.assertAlmostEqual(sum(d_upset.values()), 0.0, places=5)
+      self.assertGreater(d_upset['Alice'], 22.0)
+
+      # Re-analyzing the same game_id must be idempotent (no double-counting!)
+      d_repeat = store.record_deal_analysis('g_upset', p2, winner_idx=0, expected_win_probs=[0.20, 0.80])
+      self.assertEqual(d_repeat, d_upset)
+      self.assertEqual(store.data['players']['Alice']['analyzed_games'], 1)
+
+      # Winning a lucky 80% deal should earn MUCH less Skill Elo than an upset!
+      store2 = FamilyStore(os.path.join(tmpdir, 'family2.json'))
+      d_lucky = store2.record_deal_analysis('g_lucky', p2, winner_idx=0, expected_win_probs=[0.80, 0.20])
+      self.assertAlmostEqual(sum(d_lucky.values()), 0.0, places=5)
+      self.assertLess(d_lucky['Alice'], 10.0)
+      self.assertGreater(d_upset['Alice'], d_lucky['Alice'])
+
+      # 3-player Luck-Adjusted Skill Elo must also be strictly zero-sum!
+      p3 = [
+          {'name': 'Alice', 'type': 'human'},
+          {'name': 'Bob', 'type': 'human'},
+          {'name': 'Charlie', 'type': 'human'},
+      ]
+      d3 = store2.record_deal_analysis('g3_skill', p3, winner_idx=1, expected_win_probs=[0.60, 0.20, 0.20])
+      self.assertAlmostEqual(sum(d3.values()), 0.0, places=5)
+      self.assertGreater(d3['Bob'], 20.0)
+      self.assertLess(d3['Alice'], d3['Charlie'])
+
+  def test_postgame_deal_analyzer_2p_and_3p(self):
+    from game.analyzer import analyze_completed_deal
+
+    for n_players in (2, 3):
+      eng = GameEngine()
+      for i in range(n_players):
+        eng.join_player(f'p{i}', f'Player {i+1}', 'human')
+      self.assertTrue(eng.start_match(seed=77 + n_players))
+      self.assertEqual(len(eng.initial_hands), n_players)
+      report = analyze_completed_deal(
+          players=eng.players,
+          initial_hands=eng.initial_hands,
+          initial_deck=eng.initial_deck,
+          initial_shown=eng.initial_shown,
+          winner_idx=0,
+          num_shuffles=8,
+          seed=123,
+      )
+      self.assertEqual(len(report['players']), n_players)
+      self.assertAlmostEqual(sum(report['expected_win_probs']), 1.0, places=4)
+      for p in report['players']:
+        self.assertEqual(len(p['starting_hand']), 6)
+        self.assertTrue(len(p['verdict']) > 0)
+
 
 if __name__ == '__main__':
   unittest.main()
