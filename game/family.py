@@ -158,6 +158,9 @@ class FamilyStore:
       alpha_sum = float(p.get('skill_alpha_sum', 0.0))
       excess_wins = round(alpha_sum, 2)
       avg_alpha_pct = round(100.0 * alpha_sum / ag, 1) if ag > 0 else None
+      pq_games = int(p.get('play_quality_games', 0))
+      pq_sum = float(p.get('play_quality_sum', 0.0))
+      avg_play_quality_pct = round(pq_sum / pq_games, 1) if pq_games > 0 else None
       # Empirical-Bayes shrinkage (4-game prior) prevents 1-game luck spikes
       # from outranking consistent multi-game winners; 0-game players sit at 0.0.
       skill_score = round(100.0 * alpha_sum / (ag + 4), 1)
@@ -171,6 +174,7 @@ class FamilyStore:
           'excess_wins': excess_wins,
           'analyzed_games': ag,
           'avg_skill_alpha_pct': avg_alpha_pct,
+          'avg_play_quality_pct': avg_play_quality_pct,
           'games': int(p.get('games', 0)),
           'wins': int(p.get('wins', 0)),
           'losses': int(p.get('losses', 0)),
@@ -262,7 +266,7 @@ class FamilyStore:
     return elo_deltas
 
   def record_deal_analysis(
-      self, game_id, match_players, winner_idx, expected_win_probs
+      self, game_id, match_players, winner_idx, expected_win_probs, play_qualities=None
   ):
     """Updates Luck-Adjusted Skill Elo (strictly zero-sum!) from bot deal replays.
 
@@ -338,6 +342,11 @@ class FamilyStore:
       prof['skill_alpha_sum'] = round(
           float(prof.get('skill_alpha_sum', 0.0)) + alpha, 4
       )
+      if play_qualities is not None and idx < len(play_qualities) and play_qualities[idx] is not None:
+        prof['play_quality_games'] = int(prof.get('play_quality_games', 0)) + 1
+        prof['play_quality_sum'] = round(
+            float(prof.get('play_quality_sum', 0.0)) + float(play_qualities[idx]), 2
+        )
       skill_deltas[name] = round(skill_deltas.get(name, 0.0) + delta, 1)
 
     if game_id:

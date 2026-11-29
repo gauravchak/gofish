@@ -411,6 +411,7 @@ def _compute_and_record_deal_analysis(room, expected_game_id=None):
     init_hands = copy.deepcopy(room.engine.initial_hands)
     init_deck = copy.deepcopy(room.engine.initial_deck)
     init_shown = copy.deepcopy(room.engine.initial_shown)
+    trajectory = copy.deepcopy(room.engine.trajectory)
     winner_idx = room.engine.winner_idx
 
   try:
@@ -420,16 +421,22 @@ def _compute_and_record_deal_analysis(room, expected_game_id=None):
         initial_deck=init_deck,
         initial_shown=init_shown,
         winner_idx=winner_idx,
-        num_shuffles=24,
+        num_shuffles=0,
         seed=abs(hash(game_id)) % 1000000,
+        trajectory=trajectory,
     )
     report['game_id'] = game_id
 
     with room.lock:
       if room.engine.game_id != game_id or room.engine.winner is None:
         return report
+      play_qualities = [rep.get('play_quality_pct') for rep in report['players']]
       skill_deltas = room.family_store.record_deal_analysis(
-          game_id, players, winner_idx, report['expected_win_probs']
+          game_id,
+          players,
+          winner_idx,
+          report['expected_win_probs'],
+          play_qualities=play_qualities,
       )
       players_db = room.family_store.data.get('players', {})
       for rep in report['players']:

@@ -335,6 +335,7 @@
                   <th>Player</th>
                   <th class="num">Skill</th>
                   <th class="num">Wins ± Luck</th>
+                  <th class="num">Play Quality</th>
                   <th class="num">Avg Alpha</th>
                   <th class="num">W-L-D</th>
                 </tr>
@@ -976,6 +977,9 @@
         const excessStr = ag > 0 ? `${excessVal >= 0 ? '+' : ''}${excessVal.toFixed(2)}` : '—';
         const excessCls = ag > 0 ? (excessVal > 0 ? 'num delta-up' : (excessVal < 0 ? 'num delta-down' : 'num')) : 'num';
 
+        const pqStr = (entry.avg_play_quality_pct !== null && entry.avg_play_quality_pct !== undefined)
+          ? `${Math.round(entry.avg_play_quality_pct)}%`
+          : '—';
         const alphaStr = (entry.avg_skill_alpha_pct !== null && entry.avg_skill_alpha_pct !== undefined)
           ? `${entry.avg_skill_alpha_pct >= 0 ? '+' : ''}${entry.avg_skill_alpha_pct}%`
           : '—';
@@ -985,6 +989,7 @@
           {text: (entry.is_bot ? '🤖 ' : '🧑 ') + entry.name, cls: ''},
           {text: skillStr, cls: skillCls},
           {text: excessStr, cls: excessCls},
+          {text: pqStr, cls: 'num'},
           {text: alphaStr, cls: alphaCls},
           {text: `${entry.wins}-${entry.losses}-${entry.draws}`, cls: 'num'},
         ];
@@ -1037,9 +1042,9 @@
 
       const sub = document.createElement('div');
       sub.className = 'analysis-sub';
-      sub.innerText =
-        `Replayed exact starting hands across ${analysis.num_shuffles} shuffled decks + ` +
-        `${analysis.panel_size} strong exact-deck bots (Starting Shown: ${analysis.starting_shown})`;
+      sub.innerText = analysis.num_shuffles > 0
+        ? `Replayed exact starting hands across ${analysis.num_shuffles} shuffled decks + ${analysis.panel_size} bots (Starting Shown: ${analysis.starting_shown})`
+        : `Exact-deck replay across ${analysis.panel_size} RL bots + turn-by-turn RL decision analysis (Starting Shown: ${analysis.starting_shown})`;
       container.appendChild(sub);
 
       (analysis.players || []).forEach((p) => {
@@ -1071,8 +1076,8 @@
         const alphaSign = p.skill_alpha_pct >= 0 ? '+' : '';
         const alphaCls = p.skill_alpha_pct >= 0 ? 'delta-up' : 'delta-down';
         stats.innerHTML =
-          `Bot Deal Win Prob: <strong>${p.expected_win_pct.toFixed(0)}%</strong> ` +
-          `(Hand Luck ${p.hand_win_pct.toFixed(0)}% · Exact-Deck Bots ${p.exact_deck_wins}/${p.exact_deck_total}) · ` +
+          `Exact-Deck Bot Prob: <strong>${p.expected_win_pct.toFixed(0)}%</strong> ` +
+          `(${p.exact_deck_wins}/${p.exact_deck_total} bots) · ` +
           `Skill Alpha: <span class="${alphaCls}">${alphaSign}${p.skill_alpha_pct.toFixed(0)}%</span>`;
         if (p.skill_score !== undefined) {
           const sSign = p.skill_score > 0 ? '+' : '';
@@ -1083,6 +1088,35 @@
             ` (${eSign}${(p.excess_wins || 0).toFixed(2)} hands vs avg)`;
         }
         card.appendChild(stats);
+
+        if (p.play_quality_pct !== null && p.play_quality_pct !== undefined) {
+          const pqLine = document.createElement('div');
+          pqLine.style.fontSize = '12px';
+          pqLine.style.color = '#ffd166';
+          pqLine.style.marginTop = '3px';
+          const inc = Number(p.incremental_wp_pct || 0);
+          const incSign = inc >= 0 ? '+' : '';
+          pqLine.innerText =
+            `🎯 Play Quality: ${p.play_quality_pct.toFixed(0)}% (${p.optimal_moves}/${p.total_decisions} optimal · ` +
+            `Incremental Win Prob: ${incSign}${inc.toFixed(0)}%)`;
+          card.appendChild(pqLine);
+        }
+        if (p.best_move) {
+          const bestEl = document.createElement('div');
+          bestEl.style.fontSize = '12px';
+          bestEl.style.color = '#95d5b2';
+          bestEl.style.marginTop = '2px';
+          bestEl.innerText = `✨ Best Move — ${p.best_move}`;
+          card.appendChild(bestEl);
+        }
+        if (p.biggest_mistake) {
+          const missEl = document.createElement('div');
+          missEl.style.fontSize = '12px';
+          missEl.style.color = '#ffadad';
+          missEl.style.marginTop = '2px';
+          missEl.innerText = `⚠️ Biggest Mistake — ${p.biggest_mistake}`;
+          card.appendChild(missEl);
+        }
 
         const detail = document.createElement('div');
         detail.style.fontSize = '12px';
