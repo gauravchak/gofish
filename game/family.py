@@ -51,6 +51,7 @@ class FamilyStore:
         'players': {},
         'recent_results': [],
         'analyzed_games': {},
+        'recent_deal_analyses': [],
     }
 
   def _load(self):
@@ -66,6 +67,7 @@ class FamilyStore:
       loaded.setdefault('players', {})
       loaded.setdefault('recent_results', [])
       loaded.setdefault('analyzed_games', {})
+      loaded.setdefault('recent_deal_analyses', [])
       return loaded
     except (OSError, json.JSONDecodeError):
       return self._empty_data()
@@ -347,3 +349,19 @@ class FamilyStore:
 
     self._save()
     return skill_deltas
+
+  def record_deal_report(self, report, max_items=5):
+    """Stores up to `max_items` most recent Skill-vs-Luck deal reports."""
+    if not isinstance(report, dict) or not report.get('game_id'):
+      return
+    history = self.data.setdefault('recent_deal_analyses', [])
+    gid = report['game_id']
+    history = [r for r in history if r.get('game_id') != gid]
+    history.insert(0, report)
+    self.data['recent_deal_analyses'] = history[:max_items]
+    self._save()
+
+  def list_recent_deal_analyses(self, limit=5):
+    """Returns up to `limit` most recent Skill-vs-Luck deal reports."""
+    history = self.data.get('recent_deal_analyses', [])
+    return list(history[:limit])

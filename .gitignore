@@ -2,6 +2,8 @@
 *.jsonl
 *.jsonl.gz
 family.json
+data/
+*.enc
 
 # Byte-compiled / optimized / DLL files
 __pycache__/

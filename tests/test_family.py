@@ -204,31 +204,43 @@ class TestFamilyStoreAndElo(unittest.TestCase):
     import app as web_app
 
     with tempfile.TemporaryDirectory() as tmpdir:
-      orig_store = web_app.family_store
-      orig_eng = web_app.engine
+      orig_rm = web_app.room_manager
       try:
-        web_app.family_store = FamilyStore(os.path.join(tmpdir, 'fam.json'))
-        web_app.engine = GameEngine(logger=None, family_store=web_app.family_store)
-        web_app.pending_chat_outbox.clear()
-        web_app.chat_last_sent_at.clear()
-        c = web_app.app.test_client()
+        web_app.room_manager = web_app.RoomManager(data_dir=tmpdir)
+        c1 = web_app.app.test_client()
+        c2 = web_app.app.test_client()
+        c_spec = web_app.app.test_client()
+
+        # Locked clients get 401 before entering family passphrase.
+        self.assertEqual(c1.get('/state').status_code, 401)
+
+        phrase = 'Two roads diverged in a yellow wood'
+        self.assertTrue(
+            c1.post('/api/enter_room', json={'phrase': phrase, 'confirm_create': True})
+            .get_json()['ok']
+        )
+        self.assertTrue(c2.post('/api/enter_room', json={'phrase': phrase}).get_json()['ok'])
+        self.assertTrue(c_spec.post('/api/enter_room', json={'phrase': phrase}).get_json()['ok'])
+
+        room_id = c1.get('/state').get_json()['room_id']
+        room = web_app.room_manager.get_room(room_id)
 
         # Unjoined spectator cannot post to /chat.
-        unjoined = c.post('/chat?mock_ip=9.9.9.9', json={'text': 'hi'})
+        unjoined = c_spec.post('/chat', json={'text': 'hi'})
         self.assertEqual(unjoined.status_code, 403)
-        self.assertFalse(c.get('/state?mock_ip=9.9.9.9').get_json()['chat_can_send'])
+        self.assertFalse(c_spec.get('/state').get_json()['chat_can_send'])
 
         # Two human players join and start a game.
-        self.assertTrue(c.post('/join?mock_ip=1.1.1.1', json={'name': 'Maya'}).get_json()['ok'])
-        self.assertTrue(c.post('/join?mock_ip=2.2.2.2', json={'name': 'Leo'}).get_json()['ok'])
-        self.assertTrue(c.post('/start').get_json()['ok'])
+        self.assertTrue(c1.post('/join', json={'name': 'Maya'}).get_json()['ok'])
+        self.assertTrue(c2.post('/join', json={'name': 'Leo'}).get_json()['ok'])
+        self.assertTrue(c1.post('/start').get_json()['ok'])
 
         # Empty message rejected; valid message returned directly to sender!
-        bad = c.post('/chat?mock_ip=1.1.1.1', json={'text': '   \n\t  '})
+        bad = c1.post('/chat', json={'text': '   \n\t  '})
         self.assertEqual(bad.status_code, 400)
 
-        ok_msg = c.post(
-            '/chat?mock_ip=1.1.1.1',
+        ok_msg = c1.post(
+            '/chat',
             json={'text': '  Good   luck! \x07 ', 'kind': 'text'},
         )
         self.assertEqual(ok_msg.status_code, 200)
@@ -238,50 +250,49 @@ class TestFamilyStoreAndElo(unittest.TestCase):
         self.assertTrue(ok_body['message']['is_self'])
 
         # Rate limit blocks instant double-send; Leo can send immediately!
-        spam = c.post('/chat?mock_ip=1.1.1.1', json={'text': 'spam'})
+        spam = c1.post('/chat', json={'text': 'spam'})
         self.assertEqual(spam.status_code, 429)
-        leo_react = c.post('/chat?mock_ip=2.2.2.2', json={'text': '🍀 Lucky!', 'kind': 'reaction'})
+        leo_react = c2.post('/chat', json={'text': '🍀 Lucky!', 'kind': 'reaction'})
         self.assertEqual(leo_react.status_code, 200)
 
         # ZERO SERVER STORAGE: Maya's poll receives ONLY Leo's message (pops it from RAM),
         # Leo's poll receives ONLY Maya's message (pops it from RAM), then outbox is EMPTY!
-        s_maya = c.get('/state?mock_ip=1.1.1.1').get_json()
-        s_leo = c.get('/state?mock_ip=2.2.2.2').get_json()
+        s_maya = c1.get('/state').get_json()
+        s_leo = c2.get('/state').get_json()
         self.assertTrue(s_maya['chat_can_send'])
         self.assertEqual([m['text'] for m in s_maya['chat_new_messages']], ['🍀 Lucky!'])
         self.assertEqual([m['text'] for m in s_leo['chat_new_messages']], ['Good luck!'])
-        self.assertEqual(len(web_app.pending_chat_outbox), 0)
+        self.assertEqual(len(room.pending_chat_outbox), 0)
 
         # Second poll returns zero messages (zero retention on server!).
-        self.assertEqual(c.get('/state?mock_ip=1.1.1.1').get_json()['chat_new_messages'], [])
-        self.assertEqual(c.get('/state?mock_ip=2.2.2.2').get_json()['chat_new_messages'], [])
+        self.assertEqual(c1.get('/state').get_json()['chat_new_messages'], [])
+        self.assertEqual(c2.get('/state').get_json()['chat_new_messages'], [])
 
         # Expired undelivered envelopes auto-purge from RAM cleanly.
-        with web_app.game_lock:
-          msg = web_app._relay_chat_locked('1.1.1.1', 'Maya', 'ephemeral', kind='text')
-          self.assertIn('2.2.2.2', web_app.pending_chat_outbox)
-          web_app.pending_chat_outbox['2.2.2.2'][0]['expires_at'] = time.monotonic() - 1.0
-        self.assertEqual(c.get('/state?mock_ip=2.2.2.2').get_json()['chat_new_messages'], [])
-        self.assertEqual(len(web_app.pending_chat_outbox), 0)
+        with room.lock:
+          leo_id = room.engine.players[1]['id']
+          maya_id = room.engine.players[0]['id']
+          room.relay_chat_locked(maya_id, 'Maya', 'ephemeral', kind='text')
+          self.assertIn(leo_id, room.pending_chat_outbox)
+          room.pending_chat_outbox[leo_id][0]['expires_at'] = time.monotonic() - 1.0
+        self.assertEqual(c2.get('/state').get_json()['chat_new_messages'], [])
+        self.assertEqual(len(room.pending_chat_outbox), 0)
 
         # Rematch relays divider transiently; /restart wipes any pending packets & rotates epoch.
         epoch_before = s_maya['chat_epoch']
-        web_app.engine.winner = 'Maya'
-        self.assertTrue(c.post('/rematch').get_json()['ok'])
-        after_rematch = c.get('/state?mock_ip=1.1.1.1').get_json()['chat_new_messages']
+        room.engine.winner = 'Maya'
+        self.assertTrue(c1.post('/rematch').get_json()['ok'])
+        after_rematch = c1.get('/state').get_json()['chat_new_messages']
         self.assertEqual(len(after_rematch), 1)
         self.assertEqual(after_rematch[0]['kind'], 'system')
 
-        self.assertTrue(c.post('/restart').get_json()['ok'])
-        after_restart = c.get('/state?mock_ip=1.1.1.1').get_json()
+        self.assertTrue(c1.post('/restart').get_json()['ok'])
+        after_restart = c1.get('/state').get_json()
         self.assertEqual(after_restart['chat_new_messages'], [])
         self.assertNotEqual(after_restart['chat_epoch'], epoch_before)
-        self.assertEqual(len(web_app.pending_chat_outbox), 0)
+        self.assertEqual(len(room.pending_chat_outbox), 0)
       finally:
-        web_app.family_store = orig_store
-        web_app.engine = orig_eng
-        web_app.pending_chat_outbox.clear()
-        web_app.chat_last_sent_at.clear()
+        web_app.room_manager = orig_rm
 
   def test_bridge_skill_leaderboard_ranking_and_shrinkage(self):
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -321,36 +332,44 @@ class TestFamilyStoreAndElo(unittest.TestCase):
     import app as web_app
 
     with tempfile.TemporaryDirectory() as tmpdir:
-      orig_store = web_app.family_store
-      orig_eng = web_app.engine
-      orig_analysis = web_app.last_deal_analysis
-      orig_inflight = web_app.deal_analysis_in_flight_game_id
+      orig_rm = web_app.room_manager
       try:
-        web_app.family_store = FamilyStore(os.path.join(tmpdir, 'fam.json'))
-        web_app.engine = GameEngine(logger=None, family_store=web_app.family_store)
-        web_app.last_deal_analysis = None
-        web_app.deal_analysis_in_flight_game_id = None
-        c = web_app.app.test_client()
+        web_app.room_manager = web_app.RoomManager(data_dir=tmpdir)
+        c1 = web_app.app.test_client()
+        c2 = web_app.app.test_client()
+        phrase = 'And sorry I could not travel both'
+        self.assertTrue(
+            c1.post('/api/enter_room', json={'phrase': phrase, 'confirm_create': True})
+            .get_json()['ok']
+        )
+        self.assertTrue(c2.post('/api/enter_room', json={'phrase': phrase}).get_json()['ok'])
+        self.assertTrue(c1.post('/join', json={'name': 'Maya'}).get_json()['ok'])
+        self.assertTrue(c2.post('/join', json={'name': 'Leo'}).get_json()['ok'])
+        self.assertTrue(c1.post('/start').get_json()['ok'])
 
-        self.assertTrue(c.post('/join?mock_ip=1.1.1.1', json={'name': 'Maya'}).get_json()['ok'])
-        self.assertTrue(c.post('/join?mock_ip=2.2.2.2', json={'name': 'Leo'}).get_json()['ok'])
-        self.assertTrue(c.post('/start').get_json()['ok'])
-
-        with web_app.game_lock:
-          web_app.engine.winner = 'Maya'
-          web_app.engine.winner_idx = 0
-        web_app.schedule_deal_analysis_if_needed()
+        room_id = c1.get('/state').get_json()['room_id']
+        room = web_app.room_manager.get_room(room_id)
+        with room.lock:
+          room.engine.winner = 'Maya'
+          room.engine.winner_idx = 0
+        web_app.schedule_deal_analysis_if_needed(room)
 
         deadline = time.monotonic() + 8.0
         state = None
         while time.monotonic() < deadline:
-          state = c.get('/state?mock_ip=1.1.1.1').get_json()
+          state = c1.get('/state').get_json()
           if state.get('deal_analysis') is not None:
             break
           time.sleep(0.05)
 
         self.assertIsNotNone(state['deal_analysis'])
-        self.assertEqual(state['deal_analysis']['game_id'], web_app.engine.game_id)
+        self.assertEqual(state['deal_analysis']['game_id'], room.engine.game_id)
+        self.assertEqual(len(state['recent_games']), 1)
+        self.assertEqual(state['recent_games'][0]['game_id'], room.engine.game_id)
+        # Ensure bots are excluded from the family's /state leaderboard.
+        room.family_store.ensure_player('Heuristic Bot', 'bot:heuristic')
+        state_with_bot = c1.get('/state').get_json()
+        self.assertTrue(all(not e['is_bot'] for e in state_with_bot['leaderboard']))
         lb = {e['name']: e for e in state['leaderboard']}
         self.assertEqual(lb['Maya']['analyzed_games'], 1)
         self.assertEqual(lb['Leo']['analyzed_games'], 1)
@@ -358,10 +377,209 @@ class TestFamilyStoreAndElo(unittest.TestCase):
             lb['Maya']['excess_wins'] + lb['Leo']['excess_wins'], 0.0, places=2
         )
       finally:
-        web_app.family_store = orig_store
-        web_app.engine = orig_eng
-        web_app.last_deal_analysis = orig_analysis
-        web_app.deal_analysis_in_flight_game_id = orig_inflight
+        web_app.room_manager = orig_rm
+
+  def test_encrypted_family_store_and_room_isolation(self):
+    from game.crypto_store import (
+        EncryptedFamilyStore,
+        derive_room_credentials,
+        room_file_path,
+        validate_passphrase,
+    )
+    import app as web_app
+
+    self.assertFalse(validate_passphrase('too short')[0])
+    self.assertFalse(validate_passphrase('a' * 25)[0])
+    self.assertTrue(validate_passphrase('Two roads diverged in a yellow wood')[0])
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+      pepper = b'test-pepper-0123456789abcdef0123'
+      rid, key = derive_room_credentials('Two roads diverged in a yellow wood', pepper)
+      store = EncryptedFamilyStore(tmpdir, rid, key)
+      store.ensure_player('SecretGrandma', 'human')
+
+      enc_path = room_file_path(tmpdir, rid)
+      with open(enc_path, 'rb') as f:
+        raw_bytes = f.read()
+      self.assertNotIn(b'SecretGrandma', raw_bytes)
+
+      # Reload with right key succeeds; wrong key fails!
+      reloaded = EncryptedFamilyStore(tmpdir, rid, key)
+      self.assertIn('SecretGrandma', reloaded.list_human_names())
+      wrong_key = bytes([b ^ 0xFF for b in key])
+      with self.assertRaises(ValueError):
+        EncryptedFamilyStore(tmpdir, rid, wrong_key)
+
+      # RoomManager isolates two families, requires confirm_create, and evicts idle rooms.
+      rm = web_app.RoomManager(data_dir=tmpdir, pepper=pepper)
+      res_unconfirmed = rm.enter_room('Shall I compare thee to a summer day', confirm_create=False)
+      self.assertFalse(res_unconfirmed['ok'])
+      self.assertTrue(res_unconfirmed['needs_confirm'])
+
+      r1 = rm.enter_room('Two roads diverged in a yellow wood', confirm_create=True)['room']
+      r2 = rm.enter_room('Shall I compare thee to a summer day', confirm_create=True)['room']
+      self.assertNotEqual(r1.room_id, r2.room_id)
+      r1.engine.join_player('d1', 'Alice', 'human')
+      self.assertEqual(r2.engine.players, [])
+
+      # Idle eviction drops room from RAM and wipes key.
+      r1.last_active_at -= 4000.0
+      evicted = rm.evict_idle_rooms(max_idle_s=1800.0)
+      self.assertEqual(evicted, 1)
+      self.assertIsNone(rm.get_room(r1.room_id))
+      self.assertIsNone(r1.family_store._enc_key)
+
+  def test_phone_a_friend_only_on_active_player_turn(self):
+    import app as web_app
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+      orig_rm = web_app.room_manager
+      try:
+        web_app.room_manager = web_app.RoomManager(data_dir=tmpdir)
+        c1 = web_app.app.test_client()
+        c2 = web_app.app.test_client()
+        c_spec = web_app.app.test_client()
+        phrase = 'Two roads diverged in a yellow wood'
+        self.assertTrue(
+            c1.post('/api/enter_room', json={'phrase': phrase, 'confirm_create': True})
+            .get_json()['ok']
+        )
+        self.assertTrue(c2.post('/api/enter_room', json={'phrase': phrase}).get_json()['ok'])
+        self.assertTrue(c_spec.post('/api/enter_room', json={'phrase': phrase}).get_json()['ok'])
+
+        # Blocked before game starts.
+        self.assertEqual(c1.post('/api/phone_a_friend', json={'bot_key': 'heuristic'}).status_code, 400)
+
+        self.assertTrue(c1.post('/join', json={'name': 'Alice'}).get_json()['ok'])
+        self.assertTrue(c2.post('/join', json={'name': 'Bob'}).get_json()['ok'])
+        self.assertTrue(c1.post('/start').get_json()['ok'])
+
+        # Blocked for non-turn player and spectator.
+        self.assertEqual(c2.post('/api/phone_a_friend', json={'bot_key': 'heuristic'}).status_code, 403)
+        self.assertEqual(c_spec.post('/api/phone_a_friend', json={'bot_key': 'heuristic'}).status_code, 403)
+
+        # Allowed on Alice's DRAW turn.
+        draw_advice = c1.post('/api/phone_a_friend', json={'bot_key': 'heuristic'}).get_json()
+        self.assertTrue(draw_advice['ok'])
+        self.assertEqual(draw_advice['phase'], 'DRAW')
+        self.assertIn(draw_advice['draw_choice'], ('T', 'S'))
+
+        # Draw hidden -> allowed on Alice's DISCARD turn with discard_ranking!
+        self.assertTrue(c1.post('/draw', json={'source': 'T'}).get_json()['ok'])
+        disc_advice = c1.post('/api/phone_a_friend', json={'bot_key': 'heuristic'}).get_json()
+        self.assertTrue(disc_advice['ok'])
+        self.assertEqual(disc_advice['phase'], 'DISCARD')
+        self.assertEqual(len(disc_advice['discard_ranking']), 7)
+      finally:
+        web_app.room_manager = orig_rm
+
+  def test_passphrase_normalization_aad_swap_and_reload_after_eviction(self):
+    import shutil
+    from game.crypto_store import (
+        EncryptedFamilyStore,
+        derive_room_credentials,
+        room_file_path,
+    )
+    import app as web_app
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+      pepper = b'test-pepper-0123456789abcdef0123'
+      rid_a, key_a = derive_room_credentials('Two roads diverged in a yellow wood', pepper)
+      rid_norm, _ = derive_room_credentials('  Two   roads  diverged in a yellow wood  ', pepper)
+      self.assertEqual(rid_a, rid_norm)
+
+      # AAD binding prevents swapping Family A's encrypted file into Family B's slot.
+      store_a = EncryptedFamilyStore(tmpdir, rid_a, key_a)
+      store_a.ensure_player('Alice', 'human')
+      rid_b, key_b = derive_room_credentials('Shall I compare thee to a summer day', pepper)
+      shutil.copyfile(room_file_path(tmpdir, rid_a), room_file_path(tmpdir, rid_b))
+      with self.assertRaises(ValueError):
+        EncryptedFamilyStore(tmpdir, rid_b, key_b)
+
+      # Evicting an idle room wipes RAM, and re-entering the same phrase reloads disk state.
+      orig_rm = web_app.room_manager
+      try:
+        web_app.room_manager = web_app.RoomManager(data_dir=tmpdir, pepper=pepper)
+        c1 = web_app.app.test_client()
+        phrase = 'I wandered lonely as a cloud'
+        self.assertTrue(
+            c1.post('/api/enter_room', json={'phrase': phrase, 'confirm_create': True})
+            .get_json()['ok']
+        )
+        room_id = c1.get('/state').get_json()['room_id']
+        room = web_app.room_manager.get_room(room_id)
+        room.family_store.record_deal_analysis(
+            'g_evict',
+            [{'name': 'Alice', 'type': 'human'}, {'name': 'Bob', 'type': 'human'}],
+            winner_idx=0,
+            expected_win_probs=[0.25, 0.75],
+        )
+        room.family_store.record_deal_report({
+            'game_id': 'g_evict',
+            'winner': 'Alice',
+            'played_at': 'Nov 29, 08:00',
+            'headline': 'Alice beat the odds',
+            'num_shuffles': 24,
+            'panel_size': 3,
+            'starting_shown': '7♥',
+            'players': [],
+            'panel_results': [],
+        })
+
+        room.last_active_at -= 5000.0
+        self.assertEqual(web_app.room_manager.evict_idle_rooms(max_idle_s=1800.0), 1)
+        self.assertIsNone(web_app.room_manager.get_room(room_id))
+
+        # Re-enter with extra whitespace -> reloads same encrypted room from disk!
+        c2 = web_app.app.test_client()
+        self.assertTrue(
+            c2.post('/api/enter_room', json={'phrase': '  I   wandered lonely as a cloud '})
+            .get_json()['ok']
+        )
+        state = c2.get('/state').get_json()
+        self.assertEqual(state['room_id'], room_id)
+        self.assertEqual(len(state['recent_games']), 1)
+        lb = {e['name']: e for e in state['leaderboard']}
+        self.assertEqual(lb['Alice']['analyzed_games'], 1)
+      finally:
+        web_app.room_manager = orig_rm
+
+  def test_enter_room_rate_limit_and_concurrent_multi_room_bots(self):
+    import time
+    import app as web_app
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+      orig_rm = web_app.room_manager
+      try:
+        web_app.room_manager = web_app.RoomManager(data_dir=tmpdir)
+        c = web_app.app.test_client()
+        for _ in range(web_app.ENTER_RATE_LIMIT_MAX):
+          resp = c.post('/api/enter_room', json={'phrase': 'short'})
+          self.assertEqual(resp.status_code, 400)
+        blocked = c.post('/api/enter_room', json={'phrase': 'short'})
+        self.assertEqual(blocked.status_code, 429)
+
+        # Two rooms run bot-vs-bot matches concurrently without cross-talk.
+        r1 = web_app.room_manager.enter_room('Two roads diverged in a yellow wood', confirm_create=True)['room']
+        r2 = web_app.room_manager.enter_room('Shall I compare thee to a summer day', confirm_create=True)['room']
+        for r in (r1, r2):
+          with r.lock:
+            r.bot_speed_key = 'fast'
+            self.assertTrue(r.add_bot_locked('heuristic')['ok'])
+            self.assertTrue(r.add_bot_locked('random')['ok'])
+            self.assertTrue(r.engine.start_match(seed=42))
+          web_app.schedule_bot_turn_if_needed(r)
+
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+          if r1.engine.step_count >= 2 and r2.engine.step_count >= 2:
+            break
+          time.sleep(0.05)
+        self.assertGreaterEqual(r1.engine.step_count, 2)
+        self.assertGreaterEqual(r2.engine.step_count, 2)
+        self.assertNotEqual(r1.engine.game_id, r2.engine.game_id)
+      finally:
+        web_app.room_manager = orig_rm
 
 
 if __name__ == '__main__':
