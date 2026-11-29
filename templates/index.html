@@ -292,16 +292,16 @@
 
         <!-- LOCAL FAMILY & BOT LEADERBOARD (Stored in gitignored family.json) -->
         <div id="leaderboardBox" class="box" style="display: none;">
-          <h3 style="margin: 0 0 4px 0;">🏆 Elo Leaderboard</h3>
-          <div style="font-size: 12px; color: #a8dadc; margin-bottom: 6px;">Skill Elo adjusts for deal luck whenever you click <em>Was It Luck or Skill?</em> after a match!</div>
+          <h3 style="margin: 0 0 4px 0;">🏆 Skill Leaderboard</h3>
+          <div style="font-size: 12px; color: #a8dadc; margin-bottom: 6px;">Bridge-style skill: how many more hands you win than average bots with the same cards (auto-scored after every match).</div>
           <div class="table-scroll">
             <table class="elo-table">
               <thead>
                 <tr>
                   <th>#</th>
                   <th>Player</th>
-                  <th class="num">Skill Elo</th>
-                  <th class="num">Raw Elo</th>
+                  <th class="num">Skill</th>
+                  <th class="num">Wins ± Luck</th>
                   <th class="num">Avg Alpha</th>
                   <th class="num">W-L-D</th>
                 </tr>
@@ -889,6 +889,19 @@
       input.style.display = (sel.value === NEW_PLAYER_OPTION) ? 'inline-block' : 'none';
     }
 
+    function formatSkillBadge(entry) {
+      if (!entry || !entry.analyzed_games) return 'New';
+      const sc = Number(entry.skill_score || 0);
+      const sign = sc > 0 ? '+' : '';
+      return `Skill ${sign}${sc.toFixed(1)}`;
+    }
+
+    function findLeaderboardEntry(entries, name) {
+      if (!entries || !name) return null;
+      const target = String(name).toLowerCase();
+      return entries.find((e) => String(e.name).toLowerCase() === target) || null;
+    }
+
     function renderLeaderboard(entries, show) {
       const box = document.getElementById('leaderboardBox');
       const body = document.getElementById('leaderboardBody');
@@ -904,7 +917,15 @@
       body.innerHTML = '';
       entries.forEach((entry, idx) => {
         const tr = document.createElement('tr');
-        const skillElo = entry.skill_elo !== undefined ? entry.skill_elo : entry.elo;
+        const ag = Number(entry.analyzed_games || 0);
+        const skillVal = Number(entry.skill_score || 0);
+        const skillStr = ag > 0 ? `${skillVal > 0 ? '+' : ''}${skillVal.toFixed(1)}` : '—';
+        const skillCls = ag > 0 ? (skillVal > 0 ? 'num delta-up' : (skillVal < 0 ? 'num delta-down' : 'num')) : 'num';
+
+        const excessVal = Number(entry.excess_wins || 0);
+        const excessStr = ag > 0 ? `${excessVal >= 0 ? '+' : ''}${excessVal.toFixed(2)}` : '—';
+        const excessCls = ag > 0 ? (excessVal > 0 ? 'num delta-up' : (excessVal < 0 ? 'num delta-down' : 'num')) : 'num';
+
         const alphaStr = (entry.avg_skill_alpha_pct !== null && entry.avg_skill_alpha_pct !== undefined)
           ? `${entry.avg_skill_alpha_pct >= 0 ? '+' : ''}${entry.avg_skill_alpha_pct}%`
           : '—';
@@ -912,8 +933,8 @@
         const cells = [
           {text: String(idx + 1), cls: ''},
           {text: (entry.is_bot ? '🤖 ' : '🧑 ') + entry.name, cls: ''},
-          {text: String(Math.round(skillElo)), cls: 'num'},
-          {text: String(Math.round(entry.elo)), cls: 'num'},
+          {text: skillStr, cls: skillCls},
+          {text: excessStr, cls: excessCls},
           {text: alphaStr, cls: alphaCls},
           {text: `${entry.wins}-${entry.losses}-${entry.draws}`, cls: 'num'},
         ];
@@ -1018,11 +1039,13 @@
           `Bot Deal Win Prob: <strong>${p.expected_win_pct.toFixed(0)}%</strong> ` +
           `(Hand Luck ${p.hand_win_pct.toFixed(0)}% · Exact-Deck Bots ${p.exact_deck_wins}/${p.exact_deck_total}) · ` +
           `Skill Alpha: <span class="${alphaCls}">${alphaSign}${p.skill_alpha_pct.toFixed(0)}%</span>`;
-        if (p.skill_elo !== undefined) {
-          const dSign = p.skill_elo_delta >= 0 ? '+' : '';
-          const dCls = p.skill_elo_delta >= 0 ? 'delta-up' : 'delta-down';
+        if (p.skill_score !== undefined) {
+          const sSign = p.skill_score > 0 ? '+' : '';
+          const sCls = p.skill_score > 0 ? 'delta-up' : (p.skill_score < 0 ? 'delta-down' : '');
+          const eSign = (p.excess_wins || 0) >= 0 ? '+' : '';
           stats.innerHTML +=
-            ` · Skill Elo: <strong>${Math.round(p.skill_elo)}</strong> (<span class="${dCls}">${dSign}${p.skill_elo_delta}</span>)`;
+            ` · Skill: <span class="${sCls}"><strong>${sSign}${p.skill_score.toFixed(1)}</strong></span>` +
+            ` (${eSign}${(p.excess_wins || 0).toFixed(2)} hands vs avg)`;
         }
         card.appendChild(stats);
 
@@ -1219,8 +1242,9 @@
 
         const badge = document.getElementById('lockedPlayerBadge');
         const mySeat = (data.my_player !== null && data.players) ? data.players[data.my_player] : null;
+        const myLbEntry = mySeat ? findLeaderboardEntry(data.leaderboard, mySeat.name) : null;
         badge.innerText = mySeat
-          ? `🔒 Playing as ${data.my_name} (Elo ${Math.round(mySeat.elo)})`
+          ? `🔒 Playing as ${data.my_name} (${formatSkillBadge(myLbEntry)})`
           : (data.is_bot_arena ? `🏟️ Spectating Bot-vs-Bot Arena` : `👀 Spectating (Game already started)`);
 
         const hasAnyBot = (data.players || []).some((p) => p.is_bot);
@@ -1268,7 +1292,7 @@
           arenaBox.style.display = 'none';
         }
 
-        const playersKey = JSON.stringify({players: data.players, turn: data.turn, winner: data.winner});
+        const playersKey = JSON.stringify({players: data.players, turn: data.turn, winner: data.winner, lb: data.leaderboard});
         if (playersKey !== lastPlayersBarKey) {
           lastPlayersBarKey = playersKey;
           const playersBar = document.getElementById('gamePlayersBar');
@@ -1282,7 +1306,8 @@
             chip.appendChild(label);
             const eloTag = document.createElement('span');
             eloTag.className = 'chip-elo';
-            eloTag.innerText = `(${Math.round(p.elo)})`;
+            const lbEntry = findLeaderboardEntry(data.leaderboard, p.name);
+            eloTag.innerText = `(${formatSkillBadge(lbEntry)})`;
             chip.appendChild(eloTag);
             playersBar.appendChild(chip);
           });

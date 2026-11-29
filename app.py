@@ -43,6 +43,7 @@ bot_worker_running = False
 bot_speed_key = 'normal'
 last_bot_thought = ''
 last_deal_analysis = None
+deal_analysis_in_flight_game_id = None
 
 # ZERO-STORAGE EPHEMERAL CHAT RELAY (WhatsApp principle: server NEVER stores
 # user chat history! Packets sit in a recipient's transient outbox only until
@@ -165,6 +166,9 @@ def _bot_turn_loop():
           engine.discard(current_idx, action, by_index=False)
         if thought:
           last_bot_thought = f'{current_player["name"]}: {thought}'
+        game_finished = engine.winner is not None
+      if game_finished:
+        schedule_deal_analysis_if_needed()
   finally:
     with game_lock:
       bot_worker_running = False
@@ -644,61 +648,138 @@ def post_chat():
   return jsonify({'ok': True, 'id': msg['id'], 'message': msg})
 
 
-@app.route('/api/analyze_deal', methods=['POST'])
-def api_analyze_deal():
-  """Replays the just-finished deal with strong bots in all seats (Luck vs Skill!).
-
-  STRICT FAIRNESS GUARD: Only runs once engine.winner is not None! Computes
-  per-player starting-hand win %, exact-deck bot replay wins, Skill Alpha, and
-  updates Luck-Adjusted Skill Elo in family.json (idempotent per game_id).
-  """
-  global last_deal_analysis
+def _compute_and_record_deal_analysis(expected_game_id=None):
+  """Computes Luck-vs-Skill bot replay and records Bridge-style alpha/skill."""
+  global last_deal_analysis, deal_analysis_in_flight_game_id
   with game_lock:
     if not engine.started or engine.winner is None:
-      return jsonify({
-          'ok': False,
-          'error': 'Finish the game first to analyze the deal with bots!',
-      })
+      return None
+    if expected_game_id is not None and engine.game_id != expected_game_id:
+      return None
     if (
         last_deal_analysis is not None
         and last_deal_analysis.get('game_id') == engine.game_id
     ):
-      return jsonify({'ok': True, 'analysis': last_deal_analysis})
+      return last_deal_analysis
+    if deal_analysis_in_flight_game_id == engine.game_id:
+      return None
 
     game_id = engine.game_id
+    deal_analysis_in_flight_game_id = game_id
     players = copy.deepcopy(engine.players)
     init_hands = copy.deepcopy(engine.initial_hands)
     init_deck = copy.deepcopy(engine.initial_deck)
     init_shown = copy.deepcopy(engine.initial_shown)
     winner_idx = engine.winner_idx
 
-  report = analyze_completed_deal(
-      players=players,
-      initial_hands=init_hands,
-      initial_deck=init_deck,
-      initial_shown=init_shown,
-      winner_idx=winner_idx,
-      num_shuffles=24,
-      seed=abs(hash(game_id)) % 1000000,
-  )
-  report['game_id'] = game_id
-
-  with game_lock:
-    if engine.game_id != game_id or engine.winner is None:
-      return jsonify({'ok': True, 'analysis': report})
-    skill_deltas = family_store.record_deal_analysis(
-        game_id, players, winner_idx, report['expected_win_probs']
+  try:
+    report = analyze_completed_deal(
+        players=players,
+        initial_hands=init_hands,
+        initial_deck=init_deck,
+        initial_shown=init_shown,
+        winner_idx=winner_idx,
+        num_shuffles=24,
+        seed=abs(hash(game_id)) % 1000000,
     )
-    players_db = family_store.data.get('players', {})
-    for rep in report['players']:
-      name = rep['name']
-      prof = players_db.get(name, {})
-      rep['skill_elo'] = round(
-          float(prof.get('skill_elo', prof.get('elo', 1000.0))), 1
-      )
-      rep['skill_elo_delta'] = skill_deltas.get(name, 0.0)
-    last_deal_analysis = report
+    report['game_id'] = game_id
 
+    with game_lock:
+      if engine.game_id != game_id or engine.winner is None:
+        return report
+      skill_deltas = family_store.record_deal_analysis(
+          game_id, players, winner_idx, report['expected_win_probs']
+      )
+      players_db = family_store.data.get('players', {})
+      for rep in report['players']:
+        name = rep['name']
+        prof = players_db.get(name, {})
+        ag = int(prof.get('analyzed_games', 0))
+        alpha_sum = float(prof.get('skill_alpha_sum', 0.0))
+        rep['skill_elo'] = round(
+            float(prof.get('skill_elo', prof.get('elo', 1000.0))), 1
+        )
+        rep['skill_elo_delta'] = skill_deltas.get(name, 0.0)
+        rep['excess_wins'] = round(alpha_sum, 2)
+        rep['skill_score'] = round(100.0 * alpha_sum / (ag + 4), 1)
+      last_deal_analysis = report
+    return report
+  finally:
+    with game_lock:
+      if deal_analysis_in_flight_game_id == game_id:
+        deal_analysis_in_flight_game_id = None
+
+
+def schedule_deal_analysis_if_needed():
+  """Automatically runs deal analysis in the background when a human match ends."""
+  with game_lock:
+    if not engine.started or engine.winner is None:
+      return
+    if (
+        last_deal_analysis is not None
+        and last_deal_analysis.get('game_id') == engine.game_id
+    ):
+      return
+    if deal_analysis_in_flight_game_id == engine.game_id:
+      return
+    has_human = any(
+        not str(p.get('type', 'human')).startswith('bot:')
+        for p in engine.players
+    )
+    if not has_human:
+      return
+    target_game_id = engine.game_id
+  threading.Thread(
+      target=_compute_and_record_deal_analysis,
+      args=(target_game_id,),
+      daemon=True,
+  ).start()
+
+
+@app.route('/api/analyze_deal', methods=['POST'])
+def api_analyze_deal():
+  """Replays the just-finished deal with strong bots in all seats (Luck vs Skill!).
+
+  STRICT FAIRNESS GUARD: Only runs once engine.winner is not None! Computes
+  per-player starting-hand win %, exact-deck bot replay wins, Skill Alpha, and
+  updates Bridge-style Skill Rating in family.json (idempotent per game_id).
+  """
+  with game_lock:
+    if not engine.started or engine.winner is None:
+      return jsonify({
+          'ok': False,
+          'error': 'Finish the game first to analyze the deal with bots!',
+      })
+    target_game_id = engine.game_id
+    if (
+        last_deal_analysis is not None
+        and last_deal_analysis.get('game_id') == target_game_id
+    ):
+      return jsonify({'ok': True, 'analysis': last_deal_analysis})
+    in_flight = deal_analysis_in_flight_game_id == target_game_id
+
+  if in_flight:
+    deadline = time.monotonic() + 10.0
+    while time.monotonic() < deadline:
+      time.sleep(0.05)
+      with game_lock:
+        if (
+            last_deal_analysis is not None
+            and last_deal_analysis.get('game_id') == target_game_id
+        ):
+          return jsonify({'ok': True, 'analysis': last_deal_analysis})
+        if deal_analysis_in_flight_game_id != target_game_id:
+          break
+
+  report = _compute_and_record_deal_analysis(expected_game_id=target_game_id)
+  if report is None:
+    with game_lock:
+      if (
+          last_deal_analysis is not None
+          and last_deal_analysis.get('game_id') == target_game_id
+      ):
+        return jsonify({'ok': True, 'analysis': last_deal_analysis})
+    return jsonify({'ok': False, 'error': 'Deal analysis is unavailable.'})
   return jsonify({'ok': True, 'analysis': report})
 
 
@@ -793,8 +874,12 @@ def discard_card():
   with game_lock:
     p = engine.get_player_index(ip)
     result = engine.discard(p, idx, by_index=True)
+    game_finished = engine.winner is not None
   if result.get('ok'):
-    schedule_bot_turn_if_needed()
+    if game_finished:
+      schedule_deal_analysis_if_needed()
+    else:
+      schedule_bot_turn_if_needed()
   return jsonify(result)
 
 

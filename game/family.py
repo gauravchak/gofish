@@ -147,20 +147,26 @@ class FamilyStore:
     return sorted(humans, key=lambda n: n.lower())
 
   def leaderboard(self):
-    """Returns all saved players sorted by Skill Elo (fallback Raw Elo) descending."""
+    """Returns all saved players sorted by Bridge-style Skill Score descending."""
     entries = []
     for p in self.data['players'].values():
       raw_elo = round(float(p.get('elo', self.initial_elo)), 1)
       skill_elo = round(float(p.get('skill_elo', raw_elo)), 1)
       ag = int(p.get('analyzed_games', 0))
       alpha_sum = float(p.get('skill_alpha_sum', 0.0))
+      excess_wins = round(alpha_sum, 2)
       avg_alpha_pct = round(100.0 * alpha_sum / ag, 1) if ag > 0 else None
+      # Empirical-Bayes shrinkage (4-game prior) prevents 1-game luck spikes
+      # from outranking consistent multi-game winners; 0-game players sit at 0.0.
+      skill_score = round(100.0 * alpha_sum / (ag + 4), 1)
       entries.append({
           'name': p['name'],
           'type': p.get('type', 'human'),
           'is_bot': str(p.get('type', 'human')).startswith('bot:'),
           'elo': raw_elo,
           'skill_elo': skill_elo,
+          'skill_score': skill_score,
+          'excess_wins': excess_wins,
           'analyzed_games': ag,
           'avg_skill_alpha_pct': avg_alpha_pct,
           'games': int(p.get('games', 0)),
@@ -169,7 +175,12 @@ class FamilyStore:
           'draws': int(p.get('draws', 0)),
       })
     entries.sort(
-        key=lambda e: (-e['skill_elo'], -e['elo'], -e['wins'], e['name'].lower())
+        key=lambda e: (
+            -e['skill_score'],
+            -e['excess_wins'],
+            -e['wins'],
+            e['name'].lower(),
+        )
     )
     return entries
 
