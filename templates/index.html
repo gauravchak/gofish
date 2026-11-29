@@ -261,10 +261,43 @@
     <button id="chatPreviewToast" type="button" class="chat-toast" hidden onclick="switchTab('chat')"></button>
 
     <main class="pane-stack">
-      <!-- PANE 1: LOBBY & CARD TABLE -->
+      <!-- PANE 1: PASSPHRASE GATE, LOBBY & CARD TABLE -->
       <section id="gamePane" class="pane pane-active" aria-hidden="false">
+        <!-- PASSPHRASE GATE (Shown until family room is unlocked) -->
+        <div id="gateBox" class="box" style="margin-top: 14px; padding: 18px 14px;">
+          <h3 style="margin-top: 2px; font-size: 22px;">🔐 Family Room</h3>
+          <p style="font-size: 16px; line-height: 1.4; color: #a8dadc; margin: 6px 0 14px;">
+            Enter your 20+ character family secret phrase.
+          </p>
+          <div style="display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; align-items: center;">
+            <input type="password" id="phraseInput" placeholder="e.g. Two roads diverged in a yellow wood" autocomplete="off" style="width: min(360px, 92%); font-size: 16px; padding: 12px 14px;" oninput="updatePhraseCount()" onkeydown="if(event.key==='Enter') submitEnterRoom(false)">
+            <button type="button" id="togglePhraseBtn" class="btn-blue" style="padding: 11px 14px; font-size: 15px;" onclick="togglePhraseVisibility()">Show</button>
+          </div>
+          <div id="phraseCount" style="font-size: 14px; color: #a8dadc; margin-top: 6px;">0 / 20+ characters</div>
+          <label style="display: inline-flex; align-items: center; gap: 8px; font-size: 15px; color: #d8f3dc; margin-top: 10px; cursor: pointer;">
+            <input type="checkbox" id="rememberPhraseChk" style="width: 18px; height: 18px; margin: 0;"> Remember on this device
+          </label>
+          <div style="margin-top: 14px;">
+            <button type="button" id="enterRoomBtn" class="btn-gold" style="font-size: 16px; padding: 12px 24px;" onclick="submitEnterRoom(false)">Enter Family Room</button>
+          </div>
+          <div id="confirmCreateBox" style="display: none; margin-top: 14px; padding: 12px; border-radius: 10px; background: rgba(255, 209, 102, 0.14); border: 1px solid rgba(255, 209, 102, 0.45);">
+            <div style="font-size: 15px; color: #ffd166; margin-bottom: 10px;">New phrase — create a new family room?</div>
+            <button type="button" id="confirmCreateBtn" class="btn-green" style="font-size: 15px; padding: 10px 16px;" onclick="submitEnterRoom(true)">Create Room</button>
+            <button type="button" class="btn-red" style="font-size: 15px; padding: 10px 16px;" onclick="document.getElementById('confirmCreateBox').style.display='none'">Cancel</button>
+          </div>
+          <div id="gateHint" class="hint" style="font-size: 15px;"></div>
+        </div>
+
+        <!-- FAMILY ROOM BAR (Shown once unlocked) -->
+        <div id="familyRoomBar" style="display: none; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; padding: 6px 10px; background: rgba(0,0,0,0.22); border-radius: 10px; font-size: 13px;">
+          <span style="color: #a8dadc;">🏠 Private Family Room</span>
+          <div style="display: flex; gap: 6px; align-items: center;">
+            <button type="button" id="switchFamilyBtn" class="btn-red" style="padding: 5px 12px; font-size: 13px; margin: 0;" onclick="leaveFamilyRoom()">Switch Family</button>
+          </div>
+        </div>
+
         <!-- LOBBY VIEW (Shown before game starts) -->
-        <div id="lobbyBox" class="box">
+        <div id="lobbyBox" class="box" style="display: none;">
           <h3 style="margin-top: 4px;">Game Lobby (Yet to Start)</h3>
           <p id="lobbyInfo" style="margin: 6px 0;">Players joined: 0 / 4</p>
           <div id="lobbyRoster" class="roster"></div>
@@ -311,6 +344,13 @@
           </div>
         </div>
 
+        <!-- LAST 5 GAMES (Tap any game for Skill vs. Luck summary) -->
+        <div id="recentGamesBox" class="box" style="display: none;">
+          <h3 style="margin: 0 0 4px 0;">🕒 Last 5 Games</h3>
+          <div style="font-size: 12px; color: #a8dadc; margin-bottom: 8px;">Tap any game to view its Skill vs. Luck summary.</div>
+          <div id="recentGamesList" style="display: flex; flex-direction: column; gap: 8px;"></div>
+        </div>
+
         <!-- ACTIVE GAME VIEW (Shown once game starts) -->
         <div id="gameArea" style="display: none;">
           <div class="box">
@@ -348,6 +388,13 @@
             <div id="handPrompt" style="font-size: 14px;">Your Hand (Tap a card to move it to the front of your hand):</div>
             <div id="hand"></div>
             <div id="actionHint" class="hint"></div>
+            <div id="phoneFriendBox" style="display: none; margin-top: 10px; padding-top: 10px; border-top: 1px solid rgba(255,255,255,0.14);">
+              <div style="display: flex; gap: 6px; justify-content: center; align-items: center; flex-wrap: wrap;">
+                <select id="coachBotSelect" style="font-size: 13px; padding: 6px 8px; max-width: 210px;"></select>
+                <button type="button" id="phoneFriendBtn" class="btn-blue" style="font-size: 13px; padding: 7px 12px; margin: 0;" onclick="askBotCoach()">📞 Phone a Friend</button>
+              </div>
+              <div id="coachAdviceBox" style="display: none; margin-top: 8px; padding: 10px; border-radius: 10px; background: rgba(0,0,0,0.28); text-align: left; font-size: 13px;"></div>
+            </div>
           </div>
 
           <div class="box" id="arenaHandsBox" style="display: none;">
@@ -399,8 +446,11 @@
   </div>
 
   <script>
-    const queryStr = window.location.search;
+    const queryStr = '';
     const NEW_PLAYER_OPTION = '__NEW__';
+    const SAVED_PHRASE_KEY = 'gofish_saved_family_phrase_v1';
+    let activePhrase = '';
+    let isRoomUnlocked = false;
     let wasMyTurn = false;
     let isSubmitting = false;
     let isRefreshing = false;
@@ -977,35 +1027,20 @@
       refresh();
     }
 
-    function renderDealAnalysis(analysis) {
-      const box = document.getElementById('dealAnalysisBox');
-      const btn = document.getElementById('analyzeDealBtn');
-      if (!analysis) {
-        box.style.display = 'none';
-        box.innerHTML = '';
-        lastRenderedAnalysisId = '';
-        if (btn && !isAnalyzingDeal) btn.style.display = 'inline-block';
-        return;
-      }
-      if (btn) btn.style.display = 'none';
-      if (lastRenderedAnalysisId === analysis.game_id && box.style.display === 'block') {
-        return;
-      }
-      lastRenderedAnalysisId = analysis.game_id || 'done';
-      box.style.display = 'block';
-      box.innerHTML = '';
+    function buildDealAnalysisContent(container, analysis) {
+      container.innerHTML = '';
 
       const head = document.createElement('div');
       head.className = 'analysis-head';
       head.innerText = analysis.headline;
-      box.appendChild(head);
+      container.appendChild(head);
 
       const sub = document.createElement('div');
       sub.className = 'analysis-sub';
       sub.innerText =
         `Replayed exact starting hands across ${analysis.num_shuffles} shuffled decks + ` +
         `${analysis.panel_size} strong exact-deck bots (Starting Shown: ${analysis.starting_shown})`;
-      box.appendChild(sub);
+      container.appendChild(sub);
 
       (analysis.players || []).forEach((p) => {
         const card = document.createElement('div');
@@ -1072,7 +1107,7 @@
           });
           card.appendChild(handRow);
         }
-        box.appendChild(card);
+        container.appendChild(card);
       });
 
       if (analysis.panel_results && analysis.panel_results.length) {
@@ -1084,8 +1119,99 @@
         foot.innerText =
           'Exact-deck bot winners: ' +
           analysis.panel_results.map((r) => `${r.bot} → ${r.winner}`).join(' · ');
-        box.appendChild(foot);
+        container.appendChild(foot);
       }
+    }
+
+    function renderDealAnalysis(analysis) {
+      const box = document.getElementById('dealAnalysisBox');
+      const btn = document.getElementById('analyzeDealBtn');
+      if (!analysis) {
+        box.style.display = 'none';
+        box.innerHTML = '';
+        lastRenderedAnalysisId = '';
+        if (btn && !isAnalyzingDeal) btn.style.display = 'inline-block';
+        return;
+      }
+      if (btn) btn.style.display = 'none';
+      if (lastRenderedAnalysisId === analysis.game_id && box.style.display === 'block') {
+        return;
+      }
+      lastRenderedAnalysisId = analysis.game_id || 'done';
+      box.style.display = 'block';
+      buildDealAnalysisContent(box, analysis);
+    }
+
+    let lastRecentGamesKey = '';
+    let expandedRecentGameId = '';
+
+    function renderRecentGames(games, show) {
+      const box = document.getElementById('recentGamesBox');
+      const list = document.getElementById('recentGamesList');
+      if (!show || !games || games.length === 0) {
+        box.style.display = 'none';
+        return;
+      }
+      box.style.display = 'block';
+      const key = JSON.stringify({games, expandedRecentGameId});
+      if (key === lastRecentGamesKey) return;
+      lastRecentGamesKey = key;
+
+      list.innerHTML = '';
+      games.forEach((g) => {
+        const wrap = document.createElement('div');
+        wrap.style.background = 'rgba(0,0,0,0.22)';
+        wrap.style.borderRadius = '10px';
+        wrap.style.border = '1px solid rgba(255,255,255,0.12)';
+        wrap.style.overflow = 'hidden';
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.style.width = '100%';
+        btn.style.margin = '0';
+        btn.style.padding = '10px 12px';
+        btn.style.background = 'transparent';
+        btn.style.color = '#fff';
+        btn.style.display = 'flex';
+        btn.style.justifyContent = 'space-between';
+        btn.style.alignItems = 'center';
+        btn.style.gap = '8px';
+        btn.style.textAlign = 'left';
+        btn.style.fontSize = '14px';
+
+        const isOpen = (expandedRecentGameId === g.game_id);
+        const left = document.createElement('div');
+        const winnerLabel = g.winner === 'Draw' ? '🤝 Draw' : `🏆 ${g.winner || 'Winner'}`;
+        const names = (g.players || []).map((p) => p.name).join(' vs ');
+        left.innerText = `${winnerLabel} · ${names}`;
+
+        const right = document.createElement('span');
+        right.style.fontSize = '12px';
+        right.style.color = '#a8dadc';
+        right.style.whiteSpace = 'nowrap';
+        right.innerText = `${g.played_at || ''} ${isOpen ? '▾' : '▸'}`.trim();
+
+        btn.appendChild(left);
+        btn.appendChild(right);
+        btn.onclick = () => {
+          expandedRecentGameId = isOpen ? '' : g.game_id;
+          lastRecentGamesKey = '';
+          renderRecentGames(games, true);
+        };
+        wrap.appendChild(btn);
+
+        if (isOpen) {
+          const detail = document.createElement('div');
+          detail.className = 'analysis-box';
+          detail.style.margin = '0';
+          detail.style.border = 'none';
+          detail.style.borderTop = '1px solid rgba(255,255,255,0.12)';
+          detail.style.borderRadius = '0';
+          buildDealAnalysisContent(detail, g);
+          wrap.appendChild(detail);
+        }
+        list.appendChild(wrap);
+      });
     }
 
     function renderEloBanner(updates) {
@@ -1150,15 +1276,208 @@
         if (opt.key === 'auto') el.selected = true;
         select.appendChild(el);
       });
+      const coachSel = document.getElementById('coachBotSelect');
+      if (coachSel) {
+        coachSel.innerHTML = '';
+        options.filter((opt) => opt.key !== 'auto').forEach((opt) => {
+          const el = document.createElement('option');
+          el.value = opt.key;
+          el.innerText = opt.label;
+          if (opt.key === 'rl_alphazero') el.selected = true;
+          coachSel.appendChild(el);
+        });
+      }
       botOptionsLoaded = true;
+    }
+
+    let isAskingCoach = false;
+    let lastCoachStateKey = '';
+
+    async function askBotCoach() {
+      if (isAskingCoach) return;
+      const btn = document.getElementById('phoneFriendBtn');
+      const box = document.getElementById('coachAdviceBox');
+      const botKey = (document.getElementById('coachBotSelect') || {}).value || 'rl_alphazero';
+      isAskingCoach = true;
+      if (btn) {
+        btn.disabled = true;
+        btn.innerText = '📞 Thinking...';
+      }
+      try {
+        const res = await fetch('/api/phone_a_friend', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({bot_key: botKey})
+        });
+        const data = await res.json();
+        box.style.display = 'block';
+        box.innerHTML = '';
+        if (!data.ok) {
+          box.innerText = data.error || 'Could not get bot advice.';
+          return;
+        }
+        const head = document.createElement('div');
+        head.style.color = '#ffd166';
+        head.style.fontWeight = 'bold';
+        head.innerText = `🤖 ${data.bot_name}: ${data.recommendation}`;
+        box.appendChild(head);
+
+        const thought = document.createElement('div');
+        thought.style.color = '#d8f3dc';
+        thought.style.marginTop = '4px';
+        thought.innerText = data.thought || '';
+        box.appendChild(thought);
+
+        if (data.discard_ranking && data.discard_ranking.length) {
+          const list = document.createElement('div');
+          list.style.marginTop = '8px';
+          list.style.display = 'flex';
+          list.style.flexDirection = 'column';
+          list.style.gap = '4px';
+          data.discard_ranking.forEach((item, idx) => {
+            const row = document.createElement('div');
+            row.style.display = 'flex';
+            row.style.alignItems = 'center';
+            row.style.gap = '6px';
+            row.style.fontSize = '12px';
+
+            const lbl = document.createElement('span');
+            lbl.style.minWidth = '38px';
+            lbl.style.fontWeight = idx === 0 ? 'bold' : 'normal';
+            lbl.style.color = idx === 0 ? '#95d5b2' : '#fff';
+            lbl.innerText = item.card;
+
+            const track = document.createElement('div');
+            track.style.flex = '1';
+            track.style.height = '8px';
+            track.style.background = 'rgba(255,255,255,0.12)';
+            track.style.borderRadius = '999px';
+            track.style.overflow = 'hidden';
+
+            const fill = document.createElement('div');
+            fill.style.height = '100%';
+            fill.style.width = `${Math.max(4, Math.min(100, item.bar_pct || 0))}%`;
+            fill.style.background = idx === 0 ? '#52b788' : '#457b9d';
+            track.appendChild(fill);
+
+            const val = document.createElement('span');
+            val.style.minWidth = '56px';
+            val.style.textAlign = 'right';
+            val.style.color = '#a8dadc';
+            val.innerText = item.display || '';
+
+            row.appendChild(lbl);
+            row.appendChild(track);
+            row.appendChild(val);
+            list.appendChild(row);
+          });
+          box.appendChild(list);
+        }
+      } finally {
+        isAskingCoach = false;
+        if (btn) {
+          btn.disabled = false;
+          btn.innerText = '📞 Phone a Friend';
+        }
+      }
+    }
+
+    function updatePhraseCount() {
+      const val = (document.getElementById('phraseInput').value || '').trim().replace(/\s+/g, ' ');
+      const el = document.getElementById('phraseCount');
+      el.innerText = `${val.length} / 20+ characters`;
+      el.style.color = val.length >= 20 ? '#95d5b2' : '#a8dadc';
+      document.getElementById('confirmCreateBox').style.display = 'none';
+      document.getElementById('gateHint').innerText = '';
+    }
+
+    function togglePhraseVisibility() {
+      const inp = document.getElementById('phraseInput');
+      const btn = document.getElementById('togglePhraseBtn');
+      if (inp.type === 'password') {
+        inp.type = 'text';
+        btn.innerText = 'Hide';
+      } else {
+        inp.type = 'password';
+        btn.innerText = 'Show';
+      }
+    }
+
+    function showGate(msg = '') {
+      isRoomUnlocked = false;
+      document.getElementById('gateBox').style.display = 'block';
+      document.getElementById('familyRoomBar').style.display = 'none';
+      document.getElementById('lobbyBox').style.display = 'none';
+      document.getElementById('leaderboardBox').style.display = 'none';
+      document.getElementById('recentGamesBox').style.display = 'none';
+      document.getElementById('gameArea').style.display = 'none';
+      document.getElementById('stopGameBtn').style.display = 'none';
+      if (msg) document.getElementById('gateHint').innerText = msg;
+    }
+
+    function hideGate() {
+      isRoomUnlocked = true;
+      document.getElementById('gateBox').style.display = 'none';
+      document.getElementById('confirmCreateBox').style.display = 'none';
+      document.getElementById('familyRoomBar').style.display = 'flex';
+    }
+
+    async function enterRoomWithPhrase(phrase, confirmCreate) {
+      const hintEl = document.getElementById('gateHint');
+      hintEl.innerText = '';
+      try {
+        const res = await fetch('/api/enter_room', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({phrase, confirm_create: Boolean(confirmCreate)})
+        });
+        const data = await res.json();
+        if (data.needs_confirm) {
+          document.getElementById('confirmCreateBox').style.display = 'block';
+          return false;
+        }
+        if (!data.ok) {
+          hintEl.innerText = data.error || 'Could not open family room.';
+          return false;
+        }
+        activePhrase = phrase;
+        if (document.getElementById('rememberPhraseChk').checked) {
+          try { localStorage.setItem(SAVED_PHRASE_KEY, phrase); } catch (e) {}
+        }
+        hideGate();
+        await refresh();
+        return true;
+      } catch (e) {
+        hintEl.innerText = 'Network error — please try again.';
+        return false;
+      }
+    }
+
+    function submitEnterRoom(confirmCreate) {
+      const phrase = document.getElementById('phraseInput').value || '';
+      enterRoomWithPhrase(phrase, confirmCreate);
+    }
+
+    async function leaveFamilyRoom() {
+      activePhrase = '';
+      try { localStorage.removeItem(SAVED_PHRASE_KEY); } catch (e) {}
+      await fetch('/api/leave_room', {method: 'POST'});
+      document.getElementById('phraseInput').value = '';
+      updatePhraseCount();
+      showGate();
     }
 
     async function refresh() {
       if (isRefreshing) return;
       isRefreshing = true;
       try {
-        const res = await fetch('/state' + queryStr);
+        const res = await fetch('/state');
         const data = await res.json();
+        if (res.status === 401 || data.locked) {
+          showGate();
+          return;
+        }
+        if (!isRoomUnlocked) hideGate();
 
         populateBotOptions(data.bot_options);
         document.getElementById('datasetBadge').innerText = `${data.saved_games} games`;
@@ -1175,6 +1494,18 @@
           notifyMyTurn();
         }
         wasMyTurn = isMyTurn;
+
+        const phoneBox = document.getElementById('phoneFriendBox');
+        const coachBox = document.getElementById('coachAdviceBox');
+        const coachKey = isMyTurn ? `${data.game_id}:${data.turn}:${data.phase}:${(data.hand || []).length}` : '';
+        if (coachKey !== lastCoachStateKey) {
+          lastCoachStateKey = coachKey;
+          if (coachBox) {
+            coachBox.style.display = 'none';
+            coachBox.innerHTML = '';
+          }
+        }
+        if (phoneBox) phoneBox.style.display = isMyTurn ? 'block' : 'none';
 
         renderChatIncremental(data);
 
@@ -1217,13 +1548,14 @@
             idText.innerText = `✅ You joined as: ${data.my_name}`;
             joinControls.style.display = 'none';
           } else {
-            idText.innerText = `Not joined yet (${data.my_ip})`;
+            idText.innerText = 'Not joined yet';
             joinControls.style.display = 'block';
             updateNameDropdown(data.saved_human_names, data.player_names);
             joinBtn.disabled = data.joined_count >= 4;
           }
 
           renderLeaderboard(data.leaderboard, true);
+          renderRecentGames(data.recent_games, true);
 
           document.getElementById('addBotBtn').disabled = data.joined_count >= 4;
           document.getElementById('quickPlayBtn').style.display =
@@ -1238,6 +1570,7 @@
 
         document.getElementById('lobbyBox').style.display = 'none';
         renderLeaderboard(data.leaderboard, false);
+        renderRecentGames(null, false);
         document.getElementById('gameArea').style.display = 'block';
 
         const badge = document.getElementById('lockedPlayerBadge');
@@ -1245,7 +1578,9 @@
         const myLbEntry = mySeat ? findLeaderboardEntry(data.leaderboard, mySeat.name) : null;
         badge.innerText = mySeat
           ? `🔒 Playing as ${data.my_name} (${formatSkillBadge(myLbEntry)})`
-          : (data.is_bot_arena ? `🏟️ Spectating Bot-vs-Bot Arena` : `👀 Spectating (Game already started)`);
+          : (data.is_bot_arena
+              ? `🏟️ Spectating Bot-vs-Bot Arena`
+              : `👀 Observing Live Game (Stop returns everyone to Family Home)`);
 
         const hasAnyBot = (data.players || []).some((p) => p.is_bot);
         document.getElementById('botArenaBar').style.display = hasAnyBot ? 'block' : 'none';
@@ -1422,8 +1757,28 @@
       }
     }
 
+    async function initApp() {
+      const res = await fetch('/state');
+      if (res.ok) {
+        hideGate();
+        await refresh();
+        return;
+      }
+      try {
+        const saved = localStorage.getItem(SAVED_PHRASE_KEY);
+        if (saved && saved.trim().length >= 20) {
+          document.getElementById('phraseInput').value = saved;
+          document.getElementById('rememberPhraseChk').checked = true;
+          updatePhraseCount();
+          await enterRoomWithPhrase(saved, false);
+          return;
+        }
+      } catch (e) {}
+      showGate();
+    }
+
     setInterval(refresh, 750);
-    refresh();
+    initApp();
   </script>
 </body>
 </html>
