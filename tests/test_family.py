@@ -283,6 +283,86 @@ class TestFamilyStoreAndElo(unittest.TestCase):
         web_app.pending_chat_outbox.clear()
         web_app.chat_last_sent_at.clear()
 
+  def test_bridge_skill_leaderboard_ranking_and_shrinkage(self):
+    with tempfile.TemporaryDirectory() as tmpdir:
+      store = FamilyStore(os.path.join(tmpdir, 'family.json'))
+      p_ab = [
+          {'name': 'Alice', 'type': 'human'},
+          {'name': 'Charlie', 'type': 'human'},
+      ]
+      for i in range(4):
+        store.record_deal_analysis(
+            f'g_ac_{i}', p_ab, winner_idx=0, expected_win_probs=[0.25, 0.75]
+        )
+
+      p_bd = [
+          {'name': 'Bob', 'type': 'human'},
+          {'name': 'Dana', 'type': 'human'},
+      ]
+      # Bob wins 1 game as 20% underdog (+0.80 excess wins, shrunk by 4-game prior -> 16.0).
+      store.record_deal_analysis(
+          'g_bd_0', p_bd, winner_idx=0, expected_win_probs=[0.20, 0.80]
+      )
+      # Add an unanalyzed player ("Eve") to verify 0-game baseline sits at 0.0.
+      store.ensure_player('Eve', 'human')
+
+      lb = {e['name']: e for e in store.leaderboard()}
+      ordered_names = [e['name'] for e in store.leaderboard()]
+      self.assertEqual(ordered_names, ['Alice', 'Bob', 'Eve', 'Dana', 'Charlie'])
+      self.assertEqual(lb['Alice']['excess_wins'], 3.0)
+      self.assertEqual(lb['Alice']['skill_score'], 37.5)
+      self.assertEqual(lb['Bob']['excess_wins'], 0.8)
+      self.assertEqual(lb['Bob']['skill_score'], 16.0)
+      self.assertEqual(lb['Eve']['skill_score'], 0.0)
+      self.assertLess(lb['Charlie']['skill_score'], 0.0)
+
+  def test_auto_deal_analysis_populates_state_after_game_over(self):
+    import time
+    import app as web_app
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+      orig_store = web_app.family_store
+      orig_eng = web_app.engine
+      orig_analysis = web_app.last_deal_analysis
+      orig_inflight = web_app.deal_analysis_in_flight_game_id
+      try:
+        web_app.family_store = FamilyStore(os.path.join(tmpdir, 'fam.json'))
+        web_app.engine = GameEngine(logger=None, family_store=web_app.family_store)
+        web_app.last_deal_analysis = None
+        web_app.deal_analysis_in_flight_game_id = None
+        c = web_app.app.test_client()
+
+        self.assertTrue(c.post('/join?mock_ip=1.1.1.1', json={'name': 'Maya'}).get_json()['ok'])
+        self.assertTrue(c.post('/join?mock_ip=2.2.2.2', json={'name': 'Leo'}).get_json()['ok'])
+        self.assertTrue(c.post('/start').get_json()['ok'])
+
+        with web_app.game_lock:
+          web_app.engine.winner = 'Maya'
+          web_app.engine.winner_idx = 0
+        web_app.schedule_deal_analysis_if_needed()
+
+        deadline = time.monotonic() + 8.0
+        state = None
+        while time.monotonic() < deadline:
+          state = c.get('/state?mock_ip=1.1.1.1').get_json()
+          if state.get('deal_analysis') is not None:
+            break
+          time.sleep(0.05)
+
+        self.assertIsNotNone(state['deal_analysis'])
+        self.assertEqual(state['deal_analysis']['game_id'], web_app.engine.game_id)
+        lb = {e['name']: e for e in state['leaderboard']}
+        self.assertEqual(lb['Maya']['analyzed_games'], 1)
+        self.assertEqual(lb['Leo']['analyzed_games'], 1)
+        self.assertAlmostEqual(
+            lb['Maya']['excess_wins'] + lb['Leo']['excess_wins'], 0.0, places=2
+        )
+      finally:
+        web_app.family_store = orig_store
+        web_app.engine = orig_eng
+        web_app.last_deal_analysis = orig_analysis
+        web_app.deal_analysis_in_flight_game_id = orig_inflight
+
 
 if __name__ == '__main__':
   unittest.main()
