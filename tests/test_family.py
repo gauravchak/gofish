@@ -581,6 +581,39 @@ class TestFamilyStoreAndElo(unittest.TestCase):
       finally:
         web_app.room_manager = orig_rm
 
+  def test_exact_deck_analyzer_and_rl_play_quality_attribution(self):
+    from bots import HAS_TORCH
+    from game.analyzer import analyze_completed_deal
+
+    eng = GameEngine()
+    eng.join_player('p0', 'Alice', 'human')
+    eng.join_player('p1', 'Bob', 'human')
+    self.assertTrue(eng.start_match(seed=99))
+    # Play 2 full turns so trajectory has DISCARD decisions for both players.
+    for _ in range(2):
+      p = eng.turn
+      self.assertTrue(eng.draw(p, 'T')['ok'])
+      legal = eng.legal_discard_cards(p)
+      self.assertTrue(eng.discard(p, legal[0], by_index=False)['ok'])
+
+    report = analyze_completed_deal(
+        players=eng.players,
+        initial_hands=eng.initial_hands,
+        initial_deck=eng.initial_deck,
+        initial_shown=eng.initial_shown,
+        winner_idx=0,
+        num_shuffles=0,
+        seed=99,
+        trajectory=eng.trajectory,
+    )
+    self.assertEqual(report['num_shuffles'], 0)
+    self.assertAlmostEqual(sum(report['expected_win_probs']), 1.0, places=4)
+    if HAS_TORCH:
+      for rep in report['players']:
+        self.assertIsNotNone(rep['play_quality_pct'])
+        self.assertGreaterEqual(rep['total_decisions'], 1)
+        self.assertIn('incremental_wp_pct', rep)
+
 
 if __name__ == '__main__':
   unittest.main()
