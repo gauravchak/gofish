@@ -18,7 +18,7 @@ import random
 
 from bots import HAS_TORCH, create_bot
 from game.engine import GameEngine
-from game.rules import card_label, sort_cards
+from game.rules import card_label, id_to_card, sort_cards
 
 
 def _make_replay_engine(players, hands, deck, shown):
@@ -79,37 +79,169 @@ def _verdict_for_player(is_winner, is_draw, expected_prob, num_players):
   return ('⚔️ Close Battle', 'Balanced deal that could have gone either way.')
 
 
+def _score_trajectory_decisions(players, trajectory):
+  """Uses TDValueBot V(s) to measure per-turn Play Quality & Incremental Win Prob."""
+  n = len(players)
+  per_seat = [
+      {
+          'play_quality_pct': None,
+          'optimal_moves': 0,
+          'total_decisions': 0,
+          'incremental_wp_pct': 0.0,
+          'mistake_cost_pct': 0.0,
+          'biggest_mistake': '',
+          'best_move': '',
+      }
+      for _ in range(n)
+  ]
+  if not trajectory or not HAS_TORCH:
+    return per_seat
+
+  from bots.heuristic import get_next_player_hints, get_unseen_mask, is_winning_hand_ids
+  from ml.features import extract_afterstate_features
+
+  td_bot = create_bot('rl_td_value')
+  regrets = [[] for _ in range(n)]
+  gains = [[] for _ in range(n)]
+  optimal = [0] * n
+  max_mistake = [None] * n  # (regret, turn_num, desc)
+  max_gain = [None] * n     # (gain, turn_num, desc)
+
+  for step in trajectory:
+    s = step.get('player')
+    if s is None or not (0 <= s < n):
+      continue
+    phase = step.get('phase')
+    legal_ids = step.get('legal_action_ids') or []
+    if phase != 'DISCARD' or len(legal_ids) < 2:
+      continue
+
+    hand7 = step['hand_ids']
+    chosen_id = step.get('action_id')
+    if chosen_id not in legal_ids:
+      continue
+
+    unseen_mask = get_unseen_mask(step)
+    nw, nd = get_next_player_hints(step)
+    deck_rem = step.get('deck_remaining', 0)
+    took_shown = (
+        step.get('last_picked_shown_id') is not None
+        or len(hand7) == 7
+    )
+
+    vals = []
+    feat_rows = []
+    feat_indices = []
+    for idx, cid in enumerate(legal_ids):
+      h_idx = hand7.index(cid)
+      h6 = hand7[:h_idx] + hand7[h_idx + 1 :]
+      if is_winning_hand_ids(h6):
+        vals.append(1.0)
+      else:
+        vals.append(None)
+        feat_indices.append(idx)
+        feat_rows.append(
+            extract_afterstate_features(
+                h6,
+                unseen_mask,
+                deck_rem,
+                nw,
+                nd,
+                discarded_id=cid,
+                took_shown=took_shown,
+            )
+        )
+    if feat_rows:
+      preds = td_bot.net.predict_batch(feat_rows)
+      for idx, pred in zip(feat_indices, preds):
+        vals[idx] = float(pred)
+
+    chosen_idx = legal_ids.index(chosen_id)
+    chosen_v = vals[chosen_idx]
+    best_v = max(vals)
+    best_idx = vals.index(best_v)
+    avg_v = sum(vals) / len(vals)
+
+    regret = max(0.0, best_v - chosen_v)
+    gain = chosen_v - avg_v
+    regrets[s].append(regret)
+    gains[s].append(gain)
+    if regret <= 0.015:
+      optimal[s] += 1
+
+    turn_num = int(step.get('turn_number', 0)) + 1
+    chosen_lbl = card_label(id_to_card(chosen_id))
+    best_lbl = card_label(id_to_card(legal_ids[best_idx]))
+    if max_mistake[s] is None or regret > max_mistake[s][0]:
+      max_mistake[s] = (
+          regret,
+          turn_num,
+          f'Turn {turn_num}: put down {chosen_lbl} instead of {best_lbl} (-{100.0 * regret:.0f}% win prob)',
+      )
+    if max_gain[s] is None or gain > max_gain[s][0]:
+      max_gain[s] = (
+          gain,
+          turn_num,
+          f'Turn {turn_num}: put down {chosen_lbl} (+{100.0 * gain:.0f}% vs avg)',
+      )
+
+  for s in range(n):
+    total_d = len(regrets[s])
+    if total_d == 0:
+      continue
+    mean_regret = sum(regrets[s]) / total_d
+    per_seat[s] = {
+        'play_quality_pct': round(100.0 * max(0.0, 1.0 - mean_regret / 0.12), 1),
+        'optimal_moves': optimal[s],
+        'total_decisions': total_d,
+        'incremental_wp_pct': round(100.0 * sum(gains[s]), 1),
+        'mistake_cost_pct': round(100.0 * sum(regrets[s]), 1),
+        'biggest_mistake': (
+            max_mistake[s][2]
+            if max_mistake[s] is not None and max_mistake[s][0] >= 0.05
+            else ''
+        ),
+        'best_move': (
+            max_gain[s][2]
+            if max_gain[s] is not None and max_gain[s][0] >= 0.05
+            else ''
+        ),
+    }
+  return per_seat
+
+
 def analyze_completed_deal(
     players,
     initial_hands,
     initial_deck,
     initial_shown,
     winner_idx,
-    num_shuffles=24,
+    num_shuffles=0,
     seed=42,
+    trajectory=None,
 ):
-  """Replays a finished deal with strong bots to separate Card Luck from Skill.
+  """Replays a finished deal with top bots on the exact deck and scores human turns.
 
-  Returns a JSON-serializable report with per-player starting-hand win %,
-  exact-deck bot replay wins, combined expected win probability, Skill Alpha,
-  verdict badges, and revealed starting hands.
+  Returns a JSON-serializable report with exact-deck bot replay wins,
+  expected win probability, Skill Alpha, turn-by-turn RL Play Quality %,
+  incremental win probability gained, verdict badges, and starting hands.
   """
   n = len(players)
   if n < 2 or len(initial_hands) != n:
     raise ValueError('Invalid completed deal snapshot for analysis.')
 
-  # Load fast strong bots for both shuffled-deck simulations & exact-deck panel.
   heur_bot = create_bot('heuristic')
   if HAS_TORCH:
-    ddqn_bot = create_bot('rl_q_learning')
+    td_bot = create_bot('rl_td_value')
     exact_panel = [
-        ('Double DQN', ddqn_bot),
-        ('TD Value', create_bot('rl_td_value')),
+        ('AlphaZero', create_bot('rl_alphazero')),
+        ('Distilled', create_bot('rl_distilled')),
+        ('TD Value', td_bot),
+        ('Double DQN', create_bot('rl_q_learning')),
         ('X-Ray GRPO', create_bot('rl_grpo_xray')),
         ('PPO', create_bot('rl_policy_gradient')),
-        ('Heuristic', heur_bot),
     ]
-    shuffle_bots = [ddqn_bot, heur_bot]
+    shuffle_bots = [td_bot, heur_bot]
   else:
     exact_panel = [
         ('Heuristic', heur_bot),
@@ -119,27 +251,23 @@ def analyze_completed_deal(
 
   rng = random.Random(seed)
 
-  # 1. Starting-Hand Win Probability: keep exact dealt 6-card hands + Shown,
-  # shuffle the hidden deck N times, and play every seat with strong bots!
-  hand_scores = [0.0] * n
-  total_turns_shuffle = 0
-  for i in range(num_shuffles):
-    shuffled_deck = copy.deepcopy(initial_deck)
-    rng.shuffle(shuffled_deck)
-    eng = _make_replay_engine(players, initial_hands, shuffled_deck, initial_shown)
-    bot = shuffle_bots[i % len(shuffle_bots)]
-    w_idx, turns = _play_with_bot(eng, bot)
-    total_turns_shuffle += turns
-    if w_idx is None:
-      for s in range(n):
-        hand_scores[s] += 1.0 / n
-    else:
-      hand_scores[w_idx] += 1.0
+  hand_probs = [0.0] * n
+  if num_shuffles > 0:
+    hand_scores = [0.0] * n
+    for i in range(num_shuffles):
+      shuffled_deck = copy.deepcopy(initial_deck)
+      rng.shuffle(shuffled_deck)
+      eng = _make_replay_engine(players, initial_hands, shuffled_deck, initial_shown)
+      bot = shuffle_bots[i % len(shuffle_bots)]
+      w_idx, _ = _play_with_bot(eng, bot)
+      if w_idx is None:
+        for s in range(n):
+          hand_scores[s] += 1.0 / n
+      else:
+        hand_scores[w_idx] += 1.0
+    hand_probs = [sc / num_shuffles for sc in hand_scores]
 
-  hand_probs = [sc / max(num_shuffles, 1) for sc in hand_scores]
-
-  # 2. Exact-Deck Bot Panel: replay the EXACT dealt hands AND exact deck order
-  # across all strong bots in our panel!
+  # Replay the EXACT dealt hands AND exact deck order across all bots in the panel.
   exact_scores = [0.0] * n
   exact_bot_wins = [0] * n
   panel_results = []
@@ -161,15 +289,20 @@ def analyze_completed_deal(
         'turns': turns,
     })
 
-  exact_probs = [sc / max(len(exact_panel), 1) for sc in exact_scores]
-
-  # 3. Combine Starting-Hand Luck (60%) + Exact-Deck Draw Luck (40%) into one
-  # normalized Expected Win Probability E[Win | Deal] summing strictly to 1.0!
-  raw_expected = [
-      0.60 * hand_probs[s] + 0.40 * exact_probs[s] for s in range(n)
+  panel_len = max(len(exact_panel), 1)
+  # Light Laplace smoothing avoids hard 0% / 100% spikes on 1 exact deck.
+  exact_probs = [
+      (exact_scores[s] + 0.15) / (panel_len + 0.15 * n) for s in range(n)
   ]
-  tot_exp = sum(raw_expected) or 1.0
-  expected_probs = [p / tot_exp for p in raw_expected]
+
+  if num_shuffles > 0:
+    raw_expected = [0.60 * hand_probs[s] + 0.40 * exact_probs[s] for s in range(n)]
+    tot_exp = sum(raw_expected) or 1.0
+    expected_probs = [p / tot_exp for p in raw_expected]
+  else:
+    expected_probs = exact_probs
+
+  decision_stats = _score_trajectory_decisions(players, trajectory)
 
   is_draw = winner_idx is None
   player_reports = []
@@ -178,6 +311,7 @@ def analyze_completed_deal(
     actual = (1.0 / n) if is_draw else (1.0 if is_winner else 0.0)
     alpha = actual - expected_probs[s]
     badge, detail = _verdict_for_player(is_winner, is_draw, expected_probs[s], n)
+    d_stat = decision_stats[s]
     player_reports.append({
         'seat': s,
         'name': p['name'],
@@ -192,6 +326,13 @@ def analyze_completed_deal(
         'expected_win_prob': round(expected_probs[s], 4),
         'expected_win_pct': round(100.0 * expected_probs[s], 1),
         'skill_alpha_pct': round(100.0 * alpha, 1),
+        'play_quality_pct': d_stat['play_quality_pct'],
+        'optimal_moves': d_stat['optimal_moves'],
+        'total_decisions': d_stat['total_decisions'],
+        'incremental_wp_pct': d_stat['incremental_wp_pct'],
+        'mistake_cost_pct': d_stat['mistake_cost_pct'],
+        'biggest_mistake': d_stat['biggest_mistake'],
+        'best_move': d_stat['best_move'],
         'verdict': badge,
         'verdict_detail': detail,
     })
@@ -219,12 +360,16 @@ def analyze_completed_deal(
           f"and {w_rep['name']} closed it out!"
       )
 
+  avg_bot_turns = round(
+      sum(r['turns'] for r in panel_results) / max(len(panel_results), 1), 1
+  )
+
   return {
       'headline': headline,
       'starting_shown': card_label(initial_shown[-1]) if initial_shown else '?',
       'num_shuffles': num_shuffles,
       'panel_size': len(exact_panel),
-      'avg_bot_turns': round(total_turns_shuffle / max(num_shuffles, 1), 1),
+      'avg_bot_turns': avg_bot_turns,
       'panel_results': panel_results,
       'players': player_reports,
       'expected_win_probs': expected_probs,
