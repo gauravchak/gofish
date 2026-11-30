@@ -41,51 +41,154 @@ Classical bots use hand-crafted card math and game-tree search instead of learne
 
 ## 2. Machine Learning (PyTorch RL) Bots (`ml/`)
 
-All RL bots share a compact **24-feature suit-invariant encoder** in [`ml/features.py`](../ml/features.py) (hand structure, live outs, deck remaining, and opponent memory features like `opp_danger_exact` and `safe_discard_score`) and small PyTorch MLPs (`CardMLP` in [`ml/nn.py`](../ml/nn.py)) saved safely as `weights_only=True` checkpoints in [`models/`](../models/).
+All RL bots share a compact **24-feature suit-invariant encoder** in [`ml/features.py`](../ml/features.py) and lightweight PyTorch MLPs (`CardMLP` in [`ml/nn.py`](../ml/nn.py), hidden width `64`, saved safely as `weights_only=True` checkpoints in [`models/`](../models/)).
 
-> **Why suit-invariant features?** `9♥ 9♦ 9♠` has the exact same strategic value as `9♣ 9♦ 9♠`. Encoding structural counts instead of raw 52-card one-hot IDs lets a tiny neural network generalize 100× faster.
+> **Why suit-invariant features?** `9♥ 9♦ 9♠` has the exact same strategic value as `9♣ 9♦ 9♠`. Instead of feeding a neural network 52 raw card IDs (which would force it to re-learn the same lesson 4× per suit), `ml/features.py` encodes structural counts (`complete_sets`, `one_away_groups`, `live_outs`, `deck_remaining`) plus **opponent memory & defense** (`opp_danger_exact`, `opp_shown_synergy`, `safe_discard_score`). Every `DISCARD` decision adds 7 action-specific features (`ACTION_DIM = 31`, `AFTERSTATE_DIM = 24`).
 
-### 1. TD Value Bot — TD($\lambda$) (`ml/td_value.py`)
-**Lead:** Learns a **state value function** $V(s) \in (0, 1)$ estimating your probability of winning from any 6-card afterstate, trained online like TD-Gammon.
+---
 
-- **Theory:** Instead of waiting until the end of a game to update every move, **Temporal-Difference learning ($\text{TD}(\lambda)$)** bootstraps each turn's prediction toward the next turn's value estimate (via a stabilized target network) blended with the final `0 / 1` win outcome, minimizing binary cross-entropy.
-- **In this app:** Also powers our **Turn-by-Turn Play Quality %** and **Biggest Mistake** attribution in [`game/analyzer.py`](../game/analyzer.py) because $V(s)$ directly measures win probability!
+### 1. TD Value Bot — Live Target-Network TD($\lambda$) (`ml/td_value.py`)
 
-### 2. Double DQN Bot (`ml/q_learning.py`)
-**Lead:** Learns explicit **action values** $Q(s, a) \in (-1, 1)$ for every legal `DRAW` and `DISCARD` choice, picking moves in **~0.2 ms** with zero draw simulation.
+**Lead:** Learns a single **state value function** $V(s) \in (0, 1)$ estimating the probability of winning from any 6-card afterstate, trained online via Temporal-Difference learning — the same core algorithm behind world-champion backgammon AI (*TD-Gammon*).
 
-- **Theory:** Standard Q-learning can overestimate noisy Q-values when taking `max` over actions. **Double DQN** decouples selection from evaluation: the **online network** picks the best next action `argmax`, while a slow **Polyak-averaged target network** (`tau = 0.005`) evaluates its value, trained with `smooth_l1_loss` and an experience replay buffer ([`ml/replay.py`](../ml/replay.py)).
+- **The RL Theory (Why TD($\lambda$) Fits Card Games):**
+  - In a card game, waiting until the end of a 15-turn match to reward or punish Turn 1 (*Monte Carlo*) is extremely noisy because 14 random draws happened in between.
+  - **TD learning** fixes this by *bootstrapping*: instead of comparing Turn 1's prediction $V(s_1)$ only to the final `0 / 1` win outcome, it nudges $V(s_1)$ toward Turn 2's prediction $V(s_2)$, which is nudged toward $V(s_3)$, and so on.
+  - The $\lambda \in [0, 1]$ parameter (*eligibility trace*) smoothly blends 1-step bootstrapping ($\lambda = 0$) with full-game Monte-Carlo returns ($\lambda = 1$):
+    $$G_t^\lambda = (1 - \lambda)\sum_{n=1}^{\infty} \lambda^{n-1} G_t^{(n)}$$
+- **How It Works in This Repo (`ml/td_value.py`):**
+  - **Architecture:** One `CardMLP(24, 64, output='sigmoid')` predicting $V(s) \in (0, 1)$, paired with a frozen/slow target network to prevent feedback loops while bootstrapping.
+  - **Loss & Training:** Minimizes `F.binary_cross_entropy(V(s_t), target_t)` with `Adam` and Boltzmann exploration during self-play.
+  - **At Play Time:** On `DISCARD`, evaluates `predict_batch()` over all 6–7 legal resulting 6-card hands (`afterstates`) and picks the highest $V(s')$. On `DRAW`, compares taking `Shown` (deterministic) against drawing `Hidden` (averaging over sampled relevant unseen cards + brick count).
+- **Special Role in This App:** Because $V(s)$ outputs a calibrated win probability, `TDValueBot` also powers our post-game **Turn-by-Turn Play Quality %**, **Incremental Win Prob**, and **Biggest Mistake** attribution in [`game/analyzer.py`](../game/analyzer.py).
+- **Trade-off:** Clean, interpretable (`V(s)` = win probability), and fast on `DISCARD`, though `DRAW` still simulates a sample of unseen cards.
 
-### 3. PPO Policy Gradient Bot (`ml/policy_gradient.py`)
-**Lead:** Learns a **stochastic policy** $\pi_\theta(a \mid s)$ directly — outputting probabilities over legal moves rather than value scores.
+---
 
-- **Theory:** **Proximal Policy Optimization (PPO)** collects batches of 64 games, computes **Generalized Advantage Estimation (GAE)** ($A_t = \delta_t + \gamma \lambda A_{t+1}$) using a learned critic $V_\phi(s)$, and updates the actor using a **clipped surrogate objective** so a single noisy batch never destabilizes the policy. Masked `torch.distributions.Categorical` ensures illegal discards always get zero probability.
+### 2. Double DQN Bot — Action-Value Q-Learning (`ml/q_learning.py`)
 
-### 4. X-Ray GRPO Bot (`ml/grpo_bot.py`)
-**Lead:** Solves card-game credit assignment noise by training with an **omniscient X-Ray critic** and **Duplicate-Deal Group Relative Policy Optimization (GRPO)** — while keeping the deployed player 100% fair.
+**Lead:** Learns explicit **action values** $Q(s, a) \in (-1, 1)$ for every legal `DRAW` and `DISCARD` move, letting the bot pick moves in **~0.2 ms** with zero draw simulation.
 
-- **Theory:** In card games, a brilliant move can still lose to a lucky deck order. During *training only*, X-Ray GRPO replays the **exact same deal** multiple times (`G` rollouts per deal) and compares each trajectory's outcome against the group's average outcome (just like Duplicate Bridge!), plus an omniscient critic that sees all hands during training to reduce gradient variance. At *play time*, the deployed actor only receives the fair 24-feature observation.
+- **The RL Theory (Fixing DQN Overestimation Bias):**
+  - Standard Q-learning tries to satisfy the Bellman equation:
+    $$y_t = r_t + \gamma \max_{a'} Q(s_{t+1}, a')$$
+  - **The classic DQN bug:** Because `max` uses the *same* noisy network to both **pick** the best action and **estimate** its value, random upward noise gets selected repeatedly, causing systematic *overestimation bias*.
+  - **Double DQN** decouples those two jobs:
+    $$a^* = \arg\max_{a'} Q_{\text{online}}(s_{t+1}, a'), \qquad y_t = r_t + \gamma Q_{\text{target}}(s_{t+1}, a^*)$$
+    If the online network accidentally overestimates a weak move, the independent target network keeps its score honest.
+- **How It Works in This Repo (`ml/q_learning.py`):**
+  - **Two Specialized Heads:** Separate `draw_net` and `discard_net` (`CardMLP(31, 64, output='tanh')`), each paired with a slow Polyak-averaged target copy (`target_tau = 0.005`).
+  - **Experience Replay ([`ml/replay.py`](../ml/replay.py)):** Stores transitions `(obs, action, reward, next_obs, done)` in a replay buffer and samples shuffled mini-batches so consecutive turns from one game don't correlate gradient updates.
+  - **MC-Blended Targets (`mc_blend = 0.15`):** Blends the 1-step Double DQN Bellman target with `15%` discounted end-of-game Monte-Carlo return (`gamma = 0.95`) so `+1 / -1` terminal signals propagate back to Turn 1 quickly, trained with `F.smooth_l1_loss` (Huber loss).
+- **Trade-off:** Blazing fast (`~0.2 ms/move`, `1100` Elo) because it needs zero lookahead at inference time, though off-policy Q-values are less calibrated as raw win probabilities than `TDValueBot`.
 
-### 5. Rollout Distilled Bot (`ml/distill_bot.py`)
-**Lead:** Uses **Expert Iteration / Policy Distillation** — a slow, strong lookahead teacher plays offline to generate high-quality move targets, and a fast neural student learns to imitate it in `<1 ms`.
+---
 
-- **Theory:** Search + neural evaluation is accurate but slow; a pure policy network is fast but harder to train from sparse rewards. Distillation bridges the gap: the student trains via cross-entropy / KL-divergence against the teacher's action probabilities, achieving `1150` Elo at instant inference speed.
+### 3. PPO Policy Gradient Bot — Batched Actor-Critic (`ml/policy_gradient.py`)
 
-### 6. AlphaZero-Lite Bot (`ml/alphazero_bot.py`)
-**Lead:** Combines a **learned Policy prior**, a **learned Value network**, and **1-level Expectimax lookahead** — our strongest individual bot (`1160` Elo).
+**Lead:** Learns a **stochastic policy** $\pi_\theta(a \mid s)$ directly — outputting a probability distribution over legal moves — stabilized with **Proximal Policy Optimization (PPO)** and **Generalized Advantage Estimation (GAE)**.
 
-- **Theory:** Instead of relying purely on intuition (policy/value networks) or purely on brute-force rules (`TreeBot`), AlphaZero-Lite uses the policy network to focus on promising moves and the value network to evaluate leaf states after simulating unseen draws.
+- **The RL Theory (Why Vanilla Policy Gradient Oscillates & How PPO Fixes It):**
+  - Instead of learning $Q$-values and taking `argmax`, Policy Gradient directly increases the log-probability $\log \pi_\theta(a_t \mid s_t)$ of moves that led to better-than-expected outcomes (*Advantage* $A_t = G_t - V(s_t)$).
+  - **Two pitfalls of naive Policy Gradient (REINFORCE / 1-game A2C):**
+    1. A single lucky/unlucky deal creates huge gradient noise.
+    2. One overly large policy step can collapse $\pi_\theta$ onto bad habits it never recovers from.
+  - **PPO solves both** with a **clipped surrogate objective**:
+    $$L^{\text{CLIP}}(\theta) = \mathbb{E}\Big[\min\big(r_t(\theta) A_t,\; \text{clip}(r_t(\theta), 1 - \epsilon, 1 + \epsilon) A_t\big)\Big], \quad r_t(\theta) = \frac{\pi_\theta(a_t \mid s_t)}{\pi_{\theta_{\text{old}}}(a_t \mid s_t)}$$
+    With `clip_eps = 0.20`, no single update can change an action's probability by more than ±20%.
+- **How It Works in This Repo (`ml/policy_gradient.py`):**
+  - **Action-Independent Critic Baseline:** `_pre_action_state_feats()` ensures the Critic $V_\phi(s_t)$ **never** sees which action $a_t$ was picked — a critical RL rule so the baseline $V(s_t)$ remains unbiased!
+  - **Rollout Batching + GAE (`gamma = 0.95`, `gae_lam = 0.90`):** Collects ~32–64 full games (~600+ decisions) per batch, normalizes GAE advantages across the entire batch, and adds a small entropy bonus (`entropy_coef = 0.003`) to keep exploring.
+  - **Masked `Categorical`:** Computes logits over only legal actions (2 for `DRAW`, 6–7 for `DISCARD`) so illegal discards always receive probability `0`.
+- **Trade-off:** Smooth, principled policy learning (`1100` Elo) with natural mixed strategies, though standard single-game PPO still experiences card-luck variance before batch averaging.
+
+---
+
+### 4. X-Ray GRPO Bot — Omniscient Critic + Duplicate-Deal GRPO (`ml/grpo_bot.py`)
+
+**Lead:** Solves card-game luck noise using two modern RL breakthroughs — an **Omniscient "X-Ray" Critic** (inspired by Suphx Mahjong AI) and **Duplicate-Deal Group Relative Policy Optimization (GRPO)** (inspired by DeepSeek-R1) — while keeping the deployed bot 100% fair.
+
+- **The RL Theory (Disambiguating Luck from Skill During Training):**
+  - In imperfect-information card games, even a perfect Critic $V(s_t)$ that only sees your own 6 cards cannot tell whether you lost because you blundered or because your opponent was secretly dealt two sets of 3!
+  - **Trick 1 — Asymmetric Actor-Critic ("X-Ray" Critic, `48` dims):**
+    - At **play time**, the deployed Actor (`draw_actor`, `discard_actor`) only sees your legal `31`-dim `obs` — **zero peeking**.
+    - During **training only**, `xray_critic` sees **both** players' `24`-dim hands (`48` dims total). When the opponent holds an unbeatable hand, `xray_critic` predicts $V \approx -0.80$, so the advantage $A_t = R - V_{\text{xray}}$ is near `0` and the Actor isn't unfairly punished for losing!
+  - **Trick 2 — Duplicate-Deal GRPO ([`scripts/train_variance_reduced.py`](../scripts/train_variance_reduced.py)):**
+    - Every training deck is played **twice with seats swapped** (mirror deals).
+    - Pure deal luck (`+1` in Seat 0, `-1` in Seat 1) sums to `0` across the mirror pair, whereas true skill wins (`+1` in *both* seats) receive full gradient!
+- **How It Works in This Repo (`ml/grpo_bot.py`):**
+  - Combines PPO clipped surrogate updates (`clip_eps = 0.20`, `gamma = 0.95`, `gae_lam = 0.92`) with the `48`-dim `xray_critic` and paired mirror rollouts.
+- **Trade-off:** Dramatically cleaner credit assignment than standard PPO (`1140` Elo), at the cost of a slightly more complex training loop (not usable on raw single-player logs without full deal state).
+
+---
+
+### 5. Rollout Distilled Bot — Expert Iteration / Policy Distillation (`ml/distill_bot.py`)
+
+**Lead:** Uses a slow, strong **Monte-Carlo Rollout Teacher** offline to compute true move expected values, then distills that wisdom into a **0.2 ms PyTorch Student** — the same *Expert Iteration* paradigm used to distill reasoning LLMs into fast models.
+
+- **The RL Theory (Why Distill Search into a Fast Network?):**
+  - Multi-world Monte-Carlo rollouts are far more accurate than a raw 1-step neural net, but way too slow to run on every move during live play.
+  - **Expert Iteration / Distillation** turns search time into training time:
+    1. **Freeze** real game positions using *only* legally visible cards (`obs`).
+    2. **Sample $K$ valid random worlds** for the unseen deck and opponent's unknown cards (respecting every card the opponent publicly picked from `Shown`!).
+    3. **Common Random Numbers (CRN):** Test every legal candidate action against the **exact same $K$ worlds** so card luck cancels out when comparing Move A vs. Move B!
+    4. **Soft-Target Cross-Entropy:** Convert the teacher's win-rate EVs into a sharp target distribution $\pi_{\text{teacher}} = \text{softmax}(\text{EV} / \tau)$ and train `CardMLP` to imitate it.
+    5. **Iterate:** Plug the trained Student back in as the rollout player for the next generation!
+- **How It Works in This Repo (`ml/distill_bot.py`):**
+  - `evaluate_state_with_rollouts()` runs `num_worlds = 12` CRN worlds per legal move; the Student stores `draw_net` and `discard_net` (`CardMLP(31, 64, output='linear')`) and runs in `<1 ms` at play time.
+- **Trade-off:** Reaches `1150` Elo with instant inference speed; the teacher rollout step is CPU-intensive offline, but players never wait for it in the browser.
+
+---
+
+### 6. AlphaZero-Lite Bot — Policy Prior + Value Net + Expectimax (`ml/alphazero_bot.py`)
+
+**Lead:** Our strongest individual player (`1160` Elo) — combines a **learned Policy prior**, a **learned Value network**, and **1-level Expectimax tree search** in a self-improving loop.
+
+- **The RL Theory (Search + Neural Intuition):**
+  - Pure neural policies (`PPO`, `DDQN`) can miss a 1-turn tactical trap; pure brute-force tree search (`TreeBot`) wastes time evaluating bad moves with a hand-coded heuristic.
+  - **AlphaZero** unites both:
+    1. **Policy Prior $P(a \mid s)$** narrows `DISCARD` search to only the **top-3 candidate discards** (`top_k_discards = 3`).
+    2. **Expectimax Lookahead** simulates `Shown` (deterministic) and `Hidden` (`draw_sample = 12` unseen draws) one full turn ahead.
+    3. **Value Network $V(s)$** evaluates leaf states cleanly in `(0, 1)`.
+    4. **Self-Play Policy Improvement:** Search produces a stronger move distribution $\pi_{\text{search}} = \text{softmax}(Q_{\text{search}} / \tau)$ (`search_temp = 0.08`) and search value $v_{\text{search}}$; the Policy networks train via Cross-Entropy toward $\pi_{\text{search}}$, and the Value network trains toward blended `(game_outcome, v_search)`.
+- **How It Works in This Repo (`ml/alphazero_bot.py`):**
+  - Wraps a `TDValueBot` (`value_bot`) plus `draw_policy` and `discard_policy` (`CardMLP(31, 64)`), making it both accurate (`1160` Elo) and fast enough (~2–4 ms/move) for live play and **Phone a Friend** coaching.
+- **Trade-off:** Highest individual Elo in the repo, slightly slower (~3 ms/move) than pure feed-forward `DDQN`/`Distilled` (~0.2 ms/move).
 
 ---
 
 ## 3. Ensemble Bots (`ml/ensemble_bot.py`)
 
-**Lead:** Combines multiple distinct RL architectures into one "council of experts" so individual blind spots cancel out.
+**Lead:** Combines multiple distinct RL architectures into a single "council of experts" so individual model blind spots and approximation errors cancel out.
 
-- **Why Ensembles work:** A TD Value net, a Double DQN, a PPO actor, an X-Ray GRPO actor, and a Distilled student each make different small errors on rare card combinations. Averaging across models reduces variance without extra training.
-- **Two Ensemble Modes:**
-  1. **Soft Probability Ensemble (`rl_ensemble_soft`, Top-4):** Converts each member's scores into a legal-action probability distribution and averages the probabilities (`sum(p_i) / k`), picking the move with highest consensus probability.
-  2. **Mode / Majority Vote Ensemble (`rl_ensemble_mode`, Top-5):** Each member casts one vote for its #1 legal action, and the move with the most votes wins (breaking ties by soft probability).
+- **Why Ensembles Work in RL:**
+  - `TDValueBot` (value bootstrapping), `QLearningBot` (Bellman Q-values), `PolicyGradientBot` (PPO actor), `XRayGRPOBot` (asymmetric X-Ray actor), and `DistilledBot` (Monte-Carlo rollout student) were trained with **different objectives and inductive biases**.
+  - On tricky edge-case hands where one neural network slightly misjudges a rare run/pair trade-off, the other architectures usually disagree — so aggregating their judgments reduces variance without any additional training!
+- **Two Ensemble Modes in This Repo (`ml/ensemble_bot.py`):**
+  1. **Soft Probability Ensemble (`rl_ensemble_soft`, Top-4, `1150` Elo):**
+     - Converts each member's legal-action scores/logits into a normalized probability distribution (with temperature scaling) and averages them (`sum(p_i) / k`), picking the move with the highest consensus probability.
+  2. **Mode / Majority Vote Ensemble (`rl_ensemble_mode`, Top-5, `1150` Elo):**
+     - Each member casts **one vote** for its #1 legal action (`argmax`), and the action with the most votes wins (using soft probability as a tiebreaker).
+- **In the `/league` Bot Brain Sandbox:** Selecting an Ensemble bot shows both the consensus probability bar and the exact vote split (e.g., `68% (4/5)`).
+
+---
+
+## Quick Comparison Table
+
+| Tier / Bot | Category | Core Idea | Speed / Move | Starting Elo |
+| :--- | :--- | :--- | :---: | :---: |
+| **Random (`random`)** | Non-ML | Uniform random legal move | <0.1 ms | 800 |
+| **Beginner (`novice`)** | Non-ML | Spots immediate wins, casual play | <0.1 ms | 920 |
+| **Heuristic (`heuristic`)** | Non-ML | 100 sets + 10 splits + shown-pick defense | <0.2 ms | 1020 |
+| **Tree 1-Ply (`tree_1ply`)** | Non-ML | 1-turn Expectimax over unseen draws | ~3 ms | 1080 |
+| **Tree 2-Ply (`tree_2ply`)** | Non-ML | 2-turn Expectimax (`gamma=0.85`) | ~25 ms | 1140 |
+| **TD Value (`rl_td_value`)** | PyTorch RL | $V(s) \in (0,1)$ via TD($\lambda$) + target net | ~1 ms | 1080 |
+| **Double DQN (`rl_q_learning`)** | PyTorch RL | $Q(s,a)$ + online/target split + replay | ~0.2 ms | 1100 |
+| **PPO (`rl_policy_gradient`)** | PyTorch RL | Clipped policy ratio + batched GAE critic | ~0.2 ms | 1100 |
+| **X-Ray GRPO (`rl_grpo_xray`)** | PyTorch RL | 48-dim X-Ray critic + mirror duplicate deals | ~0.2 ms | 1140 |
+| **Distilled (`rl_distilled`)** | PyTorch RL | CRN Monte-Carlo teacher → fast student | ~0.2 ms | 1150 |
+| **AlphaZero-Lite (`rl_alphazero`)** | RL + Search | Policy prior + $V(s)$ + top-3 Expectimax | ~3 ms | 1160 |
+| **Ensembles (`rl_ensemble_*`)** | Ensemble | Soft probability or majority vote over RL bots | ~1 ms | 1150 |
 
 ---
 
