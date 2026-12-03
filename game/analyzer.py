@@ -339,15 +339,12 @@ def analyze_completed_deal(
     alpha = actual - expected_probs[s]
     badge, detail = _verdict_for_player(is_winner, is_draw, expected_probs[s], n)
     d_stat = decision_stats[s]
-    if is_winner:
-      cards_to_win = 0
-      final_hand_labels = None
-    elif final_hands is not None and s < len(final_hands):
-      cards_to_win = _min_cards_to_win(final_hands[s])
+    if final_hands is not None and s < len(final_hands):
       final_hand_labels = [card_label(c) for c in sort_cards(final_hands[s])]
+      cards_to_win = 0 if is_winner else _min_cards_to_win(final_hands[s])
     else:
-      cards_to_win = None
       final_hand_labels = None
+      cards_to_win = 0 if is_winner else None
     player_reports.append({
         'seat': s,
         'name': p['name'],

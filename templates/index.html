@@ -1117,15 +1117,6 @@
           missEl.innerText = `⚠️ Biggest Mistake — ${p.biggest_mistake}`;
           card.appendChild(missEl);
         }
-        if (!p.won && p.cards_to_win !== null && p.cards_to_win !== undefined && p.cards_to_win > 0) {
-          const distEl = document.createElement('div');
-          distEl.style.fontSize = '12px';
-          distEl.style.color = '#a8dadc';
-          distEl.style.marginTop = '2px';
-          distEl.innerText =
-            `🏁 Needed ${p.cards_to_win} more card${p.cards_to_win === 1 ? '' : 's'} to win (if played optimally)`;
-          card.appendChild(distEl);
-        }
 
         const detail = document.createElement('div');
         detail.style.fontSize = '12px';
@@ -1134,21 +1125,35 @@
         detail.innerText = p.verdict_detail;
         card.appendChild(detail);
 
-        if (p.starting_hand && p.starting_hand.length) {
+        const appendMiniCardsRow = (labelText, cardsList) => {
+          if (!cardsList || !cardsList.length) return;
           const handRow = document.createElement('div');
           handRow.style.marginTop = '6px';
           const lbl = document.createElement('span');
           lbl.style.fontSize = '12px';
           lbl.style.color = '#a8dadc';
-          lbl.innerText = 'Starting cards: ';
+          lbl.innerText = labelText;
           handRow.appendChild(lbl);
-          p.starting_hand.forEach((cLbl) => {
+          cardsList.forEach((cLbl) => {
             const c = document.createElement('span');
             c.className = 'card card-xs ' + colorClass(cLbl);
             c.innerText = cLbl;
             handRow.appendChild(c);
           });
           card.appendChild(handRow);
+        };
+
+        appendMiniCardsRow('Starting cards: ', p.starting_hand);
+        appendMiniCardsRow('Final cards: ', p.final_hand);
+
+        if (!p.won && p.cards_to_win !== null && p.cards_to_win !== undefined && p.cards_to_win > 0) {
+          const distEl = document.createElement('div');
+          distEl.style.fontSize = '12px';
+          distEl.style.color = '#a8dadc';
+          distEl.style.marginTop = '4px';
+          distEl.innerText =
+            `🏁 Needed ${p.cards_to_win} more card${p.cards_to_win === 1 ? '' : 's'} to win (if played optimally)`;
+          card.appendChild(distEl);
         }
         container.appendChild(card);
       });

@@ -640,6 +640,8 @@ class TestFamilyStoreAndElo(unittest.TestCase):
     self.assertEqual(report['players'][0]['cards_to_win'], 0)
     self.assertEqual(report['players'][1]['cards_to_win'], 1)
     self.assertEqual(report['players'][2]['cards_to_win'], 2)
+    for rep in report['players']:
+      self.assertEqual(len(rep['final_hand']), 6)
 
 
 if __name__ == '__main__':
