@@ -1117,6 +1117,15 @@
           missEl.innerText = `⚠️ Biggest Mistake — ${p.biggest_mistake}`;
           card.appendChild(missEl);
         }
+        if (!p.won && p.cards_to_win !== null && p.cards_to_win !== undefined && p.cards_to_win > 0) {
+          const distEl = document.createElement('div');
+          distEl.style.fontSize = '12px';
+          distEl.style.color = '#a8dadc';
+          distEl.style.marginTop = '2px';
+          distEl.innerText =
+            `🏁 Needed ${p.cards_to_win} more card${p.cards_to_win === 1 ? '' : 's'} to win (if played optimally)`;
+          card.appendChild(distEl);
+        }
 
         const detail = document.createElement('div');
         detail.style.fontSize = '12px';
