@@ -614,6 +614,35 @@ class TestFamilyStoreAndElo(unittest.TestCase):
         self.assertGreaterEqual(rep['total_decisions'], 1)
         self.assertIn('incremental_wp_pct', rep)
 
+  def test_losing_hand_cards_to_win_distance(self):
+    from game.analyzer import analyze_completed_deal
+
+    eng = GameEngine()
+    eng.join_player('p0', 'Alice', 'human')
+    eng.join_player('p1', 'Bob', 'human')
+    eng.join_player('p2', 'Charlie', 'human')
+    self.assertTrue(eng.start_match(seed=7))
+    final_hands = [
+        [(9, '♥'), (9, '♦'), (9, '♠'), (4, '♣'), (5, '♣'), (6, '♣')],  # Winner (0)
+        [(2, '♥'), (2, '♦'), (2, '♠'), (7, '♣'), (8, '♣'), (13, '♦')],  # 1 card away
+        [(3, '♥'), (3, '♦'), (3, '♠'), (5, '♦'), (9, '♣'), (12, '♠')],  # 2 cards away
+    ]
+    report = analyze_completed_deal(
+        players=eng.players,
+        initial_hands=eng.initial_hands,
+        initial_deck=eng.initial_deck,
+        initial_shown=eng.initial_shown,
+        winner_idx=0,
+        num_shuffles=0,
+        seed=7,
+        final_hands=final_hands,
+    )
+    self.assertEqual(report['players'][0]['cards_to_win'], 0)
+    self.assertEqual(report['players'][1]['cards_to_win'], 1)
+    self.assertEqual(report['players'][2]['cards_to_win'], 2)
+    for rep in report['players']:
+      self.assertEqual(len(rep['final_hand']), 6)
+
 
 if __name__ == '__main__':
   unittest.main()

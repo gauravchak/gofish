@@ -17,8 +17,34 @@ import copy
 import random
 
 from bots import HAS_TORCH, create_bot
+from bots.heuristic import VALID_SET_MASKS
 from game.engine import GameEngine
-from game.rules import card_label, id_to_card, sort_cards
+from game.rules import card_label, card_to_id, id_to_card, sort_cards
+
+_VALID_SET_MASK_LIST = tuple(sorted(VALID_SET_MASKS))
+
+
+def _min_cards_to_win(hand_cards):
+  """Returns exact minimum card replacements needed to form two valid 3-card sets."""
+  if not hand_cards:
+    return None
+  hand_mask = 0
+  for c in hand_cards:
+    hand_mask |= 1 << card_to_id(c)
+  best_overlap = 0
+  n_sets = len(_VALID_SET_MASK_LIST)
+  for i in range(n_sets):
+    m1 = _VALID_SET_MASK_LIST[i]
+    for j in range(i + 1, n_sets):
+      m2 = _VALID_SET_MASK_LIST[j]
+      if m1 & m2:
+        continue
+      overlap = (hand_mask & (m1 | m2)).bit_count()
+      if overlap > best_overlap:
+        best_overlap = overlap
+        if best_overlap == 6:
+          return 0
+  return max(0, 6 - best_overlap)
 
 
 def _make_replay_engine(players, hands, deck, shown):
@@ -219,6 +245,7 @@ def analyze_completed_deal(
     num_shuffles=0,
     seed=42,
     trajectory=None,
+    final_hands=None,
 ):
   """Replays a finished deal with top bots on the exact deck and scores human turns.
 
@@ -312,11 +339,19 @@ def analyze_completed_deal(
     alpha = actual - expected_probs[s]
     badge, detail = _verdict_for_player(is_winner, is_draw, expected_probs[s], n)
     d_stat = decision_stats[s]
+    if final_hands is not None and s < len(final_hands):
+      final_hand_labels = [card_label(c) for c in sort_cards(final_hands[s])]
+      cards_to_win = 0 if is_winner else _min_cards_to_win(final_hands[s])
+    else:
+      final_hand_labels = None
+      cards_to_win = 0 if is_winner else None
     player_reports.append({
         'seat': s,
         'name': p['name'],
         'is_bot': str(p.get('type', 'human')).startswith('bot:'),
         'starting_hand': [card_label(c) for c in sort_cards(initial_hands[s])],
+        'final_hand': final_hand_labels,
+        'cards_to_win': cards_to_win,
         'actual_score': round(actual, 3),
         'won': is_winner,
         'hand_win_pct': round(100.0 * hand_probs[s], 1),

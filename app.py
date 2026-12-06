@@ -411,6 +411,7 @@ def _compute_and_record_deal_analysis(room, expected_game_id=None):
     init_hands = copy.deepcopy(room.engine.initial_hands)
     init_deck = copy.deepcopy(room.engine.initial_deck)
     init_shown = copy.deepcopy(room.engine.initial_shown)
+    final_hands = copy.deepcopy(room.engine.hands)
     trajectory = copy.deepcopy(room.engine.trajectory)
     winner_idx = room.engine.winner_idx
 
@@ -424,6 +425,7 @@ def _compute_and_record_deal_analysis(room, expected_game_id=None):
         num_shuffles=0,
         seed=abs(hash(game_id)) % 1000000,
         trajectory=trajectory,
+        final_hands=final_hands,
     )
     report['game_id'] = game_id
 
