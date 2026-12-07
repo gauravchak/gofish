@@ -136,13 +136,8 @@ class TDValueBot(BotPolicy):
       )
     return max(self.net.predict_batch(feat_rows))
 
-  def choose_draw(self, obs):
-    legal = obs['legal_actions']
-    if len(legal) == 1:
-      return legal[0]
-    if self.epsilon > 0.0 and self._rng.random() < self.epsilon:
-      return self._rng.choice(legal)
-
+  def score_draw_options(self, obs, compute_hidden_on_win=False):
+    """Returns (val_shown, val_hidden) win-probability estimates for DRAW."""
     hand6 = obs['hand_ids']
     shown_id = obs['shown_card_id']
     unseen_mask = get_unseen_mask(obs)
@@ -159,14 +154,13 @@ class TDValueBot(BotPolicy):
         forbidden_id=shown_id,
         took_shown=True,
     )
-    if val_shown >= 1.0:
-      self.last_thought = 'Took Shown — completes a winning hand!'
-      return 'S'
+    if val_shown >= 1.0 and not compute_hidden_on_win:
+      return 1.0, 0.0
 
     # Branch 2: Draw Hidden ('T') — expected value over unseen cards.
     unseen_ids = mask_to_ids(unseen_mask)
     if not unseen_ids:
-      return 'S'
+      return val_shown, 0.0
 
     base_val = self.net.predict_one(
         extract_afterstate_features(
@@ -198,6 +192,19 @@ class TDValueBot(BotPolicy):
     val_hidden = (
         brick_count * base_val + len(relevant_ids) * avg_rel
     ) / len(unseen_ids)
+    return float(val_shown), float(val_hidden)
+
+  def choose_draw(self, obs):
+    legal = obs['legal_actions']
+    if len(legal) == 1:
+      return legal[0]
+    if self.epsilon > 0.0 and self._rng.random() < self.epsilon:
+      return self._rng.choice(legal)
+
+    val_shown, val_hidden = self.score_draw_options(obs, compute_hidden_on_win=False)
+    if val_shown >= 1.0:
+      self.last_thought = 'Took Shown — completes a winning hand!'
+      return 'S'
 
     if val_shown > val_hidden:
       self.last_thought = (

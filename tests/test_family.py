@@ -643,6 +643,40 @@ class TestFamilyStoreAndElo(unittest.TestCase):
     for rep in report['players']:
       self.assertEqual(len(rep['final_hand']), 6)
 
+  def test_missed_winning_shown_draw_is_flagged_as_biggest_mistake(self):
+    from bots import HAS_TORCH
+    from game.analyzer import analyze_completed_deal
+
+    if not HAS_TORCH:
+      self.skipTest('PyTorch required for TDValueBot decision scoring')
+
+    eng = GameEngine()
+    eng.join_player('p0', 'Gaurav', 'human')
+    eng.join_player('p1', 'Sagar', 'human')
+    self.assertTrue(eng.start_match(seed=11))
+    # Set Gaurav to hold 10H, 10D, 4C, 5C, 6C, 2S with 10S on Shown -> picking 10S wins!
+    eng.hands[0] = [(10, '♥'), (10, '♦'), (4, '♣'), (5, '♣'), (6, '♣'), (2, '♠')]
+    eng.shown = [(10, '♠')]
+    eng.turn = 0
+    eng.phase = 'DRAW'
+    # Gaurav skips the winning 10S and draws Hidden instead.
+    self.assertTrue(eng.draw(0, 'T')['ok'])
+    self.assertTrue(eng.discard(0, 6, by_index=True)['ok'])
+
+    report = analyze_completed_deal(
+        players=eng.players,
+        initial_hands=eng.initial_hands,
+        initial_deck=eng.initial_deck,
+        initial_shown=eng.initial_shown,
+        winner_idx=1,
+        num_shuffles=0,
+        seed=11,
+        trajectory=eng.trajectory,
+    )
+    gaurav_rep = report['players'][0]
+    self.assertIn('winning Shown 10♠', gaurav_rep['biggest_mistake'])
+    self.assertLess(gaurav_rep['play_quality_pct'], 80.0)
+
 
 if __name__ == '__main__':
   unittest.main()

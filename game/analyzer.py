@@ -138,6 +138,54 @@ def _score_trajectory_decisions(players, trajectory):
     if s is None or not (0 <= s < n):
       continue
     phase = step.get('phase')
+    turn_num = int(step.get('turn_number', 0)) + 1
+
+    if phase == 'DRAW':
+      legal_acts = step.get('legal_actions') or []
+      shown_id = step.get('shown_card_id')
+      chosen_act = step.get('action')
+      if len(legal_acts) < 2 or shown_id is None or chosen_act not in ('T', 'S'):
+        continue
+      val_shown, val_hidden = td_bot.score_draw_options(
+          step, compute_hidden_on_win=True
+      )
+      chosen_v = val_shown if chosen_act == 'S' else val_hidden
+      best_v = max(val_shown, val_hidden)
+      avg_v = 0.5 * (val_shown + val_hidden)
+      regret = max(0.0, best_v - chosen_v)
+      gain = chosen_v - avg_v
+      regrets[s].append(regret)
+      gains[s].append(gain)
+      if regret <= 0.015:
+        optimal[s] += 1
+
+      shown_lbl = card_label(id_to_card(shown_id))
+      if chosen_act == 'T' and val_shown >= 1.0:
+        mistake_desc = (
+            f'Turn {turn_num}: drew Hidden instead of picking winning Shown '
+            f'{shown_lbl} (-{100.0 * regret:.0f}% win prob)'
+        )
+      elif chosen_act == 'T':
+        mistake_desc = (
+            f'Turn {turn_num}: drew Hidden instead of Shown {shown_lbl} '
+            f'(-{100.0 * regret:.0f}% win prob)'
+        )
+      else:
+        mistake_desc = (
+            f'Turn {turn_num}: picked Shown {shown_lbl} instead of Hidden '
+            f'(-{100.0 * regret:.0f}% win prob)'
+        )
+      gain_desc = (
+          f'Turn {turn_num}: picked Shown {shown_lbl} (+{100.0 * gain:.0f}% vs avg)'
+          if chosen_act == 'S'
+          else f'Turn {turn_num}: drew Hidden (+{100.0 * gain:.0f}% vs avg)'
+      )
+      if max_mistake[s] is None or regret > max_mistake[s][0]:
+        max_mistake[s] = (regret, turn_num, mistake_desc)
+      if max_gain[s] is None or gain > max_gain[s][0]:
+        max_gain[s] = (gain, turn_num, gain_desc)
+      continue
+
     legal_ids = step.get('legal_action_ids') or []
     if phase != 'DISCARD' or len(legal_ids) < 2:
       continue
