@@ -432,6 +432,15 @@ def _compute_and_record_deal_analysis(room, expected_game_id=None):
     with room.lock:
       if room.engine.game_id != game_id or room.engine.winner is None:
         return report
+      players_db = room.family_store.data.get('players', {})
+      prev_skills = {}
+      for rep in report['players']:
+        name = rep['name']
+        prof = players_db.get(name, {})
+        prev_ag = int(prof.get('analyzed_games', 0))
+        prev_alpha = float(prof.get('skill_alpha_sum', 0.0))
+        prev_skills[name] = round(100.0 * prev_alpha / (prev_ag + 4), 1)
+
       play_qualities = [rep.get('play_quality_pct') for rep in report['players']]
       skill_deltas = room.family_store.record_deal_analysis(
           game_id,
@@ -452,6 +461,9 @@ def _compute_and_record_deal_analysis(room, expected_game_id=None):
         rep['skill_elo_delta'] = skill_deltas.get(name, 0.0)
         rep['excess_wins'] = round(alpha_sum, 2)
         rep['skill_score'] = round(100.0 * alpha_sum / (ag + 4), 1)
+        rep['skill_score_delta'] = round(
+            rep['skill_score'] - prev_skills.get(name, 0.0), 1
+        )
       report['winner'] = room.engine.winner
       report['played_at'] = time.strftime('%b %d, %H:%M')
       room.family_store.record_deal_report(report)

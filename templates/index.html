@@ -1083,9 +1083,15 @@
           const sSign = p.skill_score > 0 ? '+' : '';
           const sCls = p.skill_score > 0 ? 'delta-up' : (p.skill_score < 0 ? 'delta-down' : '');
           const eSign = (p.excess_wins || 0) >= 0 ? '+' : '';
+          let deltaHtml = '';
+          if (p.skill_score_delta !== undefined) {
+            const sdSign = p.skill_score_delta > 0 ? '+' : '';
+            const sdCls = p.skill_score_delta > 0 ? 'delta-up' : (p.skill_score_delta < 0 ? 'delta-down' : '');
+            deltaHtml = ` (<span class="${sdCls}">${sdSign}${p.skill_score_delta.toFixed(1)}</span> this game)`;
+          }
           stats.innerHTML +=
             ` · Skill: <span class="${sCls}"><strong>${sSign}${p.skill_score.toFixed(1)}</strong></span>` +
-            ` (${eSign}${(p.excess_wins || 0).toFixed(2)} hands vs avg)`;
+            `${deltaHtml} · Total: ${eSign}${(p.excess_wins || 0).toFixed(2)} hands vs avg`;
         }
         card.appendChild(stats);
 
