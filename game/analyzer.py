@@ -123,8 +123,8 @@ def _score_trajectory_decisions(players, trajectory):
   if not trajectory or not HAS_TORCH:
     return per_seat, []
 
-  from bots.heuristic import get_next_player_hints, get_unseen_mask, is_winning_hand_ids
-  from ml.features import extract_afterstate_features
+  from bots.heuristic import get_unseen_mask, is_winning_hand_ids
+  from ml.features import extract_afterstate_features, get_table_context
 
   td_bot = create_bot('rl_td_value')
   regrets = [[] for _ in range(n)]
@@ -207,7 +207,7 @@ def _score_trajectory_decisions(players, trajectory):
       continue
 
     unseen_mask = get_unseen_mask(step)
-    nw, nd = get_next_player_hints(step)
+    nw, nd, num_p, max_opp, recency = get_table_context(step)
     deck_rem = step.get('deck_remaining', 0)
     took_shown = step.get('last_picked_shown_id') is not None
 
@@ -231,6 +231,9 @@ def _score_trajectory_decisions(players, trajectory):
                 nd,
                 discarded_id=cid,
                 took_shown=took_shown,
+                num_players=num_p,
+                any_opp_shown_picks=max_opp,
+                opp_pick_recency=recency,
             )
         )
     if feat_rows:

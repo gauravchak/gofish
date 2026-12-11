@@ -3,8 +3,8 @@
 Visualizes:
   1. PPO's clipped surrogate objective (clip_eps = 0.20) keeping policy updates
      inside [0.8, 1.2] with an action-independent Critic baseline.
-  2. Asymmetric Actor-Critic ("X-Ray" Critic): 48-dim omniscient critic during
-     training only vs. 100% blind 28-dim Actor at play time + duplicate-deal
+  2. Asymmetric Actor-Critic ("X-Ray" Critic): 60-dim omniscient critic during
+     training only vs. 100% blind 34-dim Actor at play time + duplicate-deal
      mirror shaping (mirror_weight = 0.35).
   3. Common Random Numbers (CRN) Rollout Teacher Distillation: testing every
      candidate move on the EXACT same 16 sampled worlds so card luck cancels.
@@ -95,7 +95,7 @@ class PolicyGradientAndXRayGRPOScene(FeltScene):
         Text('• Critic sees pre-action state ONLY', font=FONT_MAIN, font_size=16, color=GOLD),
         Text('  (unbiased baseline V(s_t))', font=FONT_MONO, font_size=14, color=ICE),
         Text('• Clipping stops noisy deals from', font=FONT_MAIN, font_size=16, color=MINT),
-        Text('  collapsing the policy (+1.16 / 100)', font=FONT_MONO, font_size=15, weight='BOLD', color=MINT),
+        Text('  collapsing the policy (+2.60/100, z=+2.19!)', font=FONT_MONO, font_size=14, weight='BOLD', color=MINT),
     ).arrange(DOWN, aligned_edge=LEFT, buff=0.16)
     ppo_lines.move_to(ppo_panel[0].get_center() + DOWN * 0.15)
 
@@ -122,10 +122,10 @@ class PolicyGradientAndXRayGRPOScene(FeltScene):
         run_time=0.6,
     )
 
-    train_box = make_panel(5.9, 4.0, title='TRAINING ONLY: 48-Dim X-Ray Critic', border_color=VIOLET)
+    train_box = make_panel(5.9, 4.0, title='TRAINING ONLY: 60-Dim X-Ray Critic', border_color=VIOLET)
     train_box.move_to([-3.3, 0.25, 0])
     t_body = VGroup(
-        Text('Sees BOTH hands (24 + 24 = 48 dims)', font=FONT_MONO, font_size=15, weight='BOLD', color=VIOLET),
+        Text('Sees BOTH hands (30 + 30 = 60 dims)', font=FONT_MONO, font_size=15, weight='BOLD', color=VIOLET),
         Text('Opponent secretly dealt 2 sets?  V_xray ≈ −0.80', font=FONT_MAIN, font_size=16, color=ROSE),
         Text('→ Advantage A = (−1.0) − (−0.80) ≈ −0.20', font=FONT_MONO, font_size=14, color=MINT),
         Text('Actor is NOT unfairly blamed for bad luck!', font=FONT_MAIN, font_size=16, color=WHITE),
@@ -138,11 +138,11 @@ class PolicyGradientAndXRayGRPOScene(FeltScene):
     play_box.move_to([3.3, 0.25, 0])
     p_body = VGroup(
         make_pill('X-Ray Critic DISCARDED!', fill_color=CRIMSON, font_size=16),
-        Text('Actor receives ONLY your 28 legal dims', font=FONT_MONO, font_size=15, weight='BOLD', color=MINT),
+        Text('Actor receives ONLY your 34 legal dims', font=FONT_MONO, font_size=15, weight='BOLD', color=MINT),
         Text('• Zero peeking at opponent or hidden deck', font=FONT_MAIN, font_size=16, color=WHITE),
         Text('• Like a coach reviewing game film after', font=FONT_MAIN, font_size=16, color=ICE),
-        Text('• Honest RL lesson: scored −0.68 solo, yet', font=FONT_MAIN, font_size=15, color=GOLD),
-        Text('  adds diversity to our #1 Soft Ensemble!', font=FONT_MAIN, font_size=15, color=GOLD),
+        Text('• Beats baseline (+0.84 / 100) AND adds', font=FONT_MAIN, font_size=15, color=GOLD),
+        Text('  diverse signal to our #1 Soft Ensemble!', font=FONT_MAIN, font_size=15, color=GOLD),
     ).arrange(DOWN, aligned_edge=LEFT, buff=0.18)
     p_body.move_to(play_box[0].get_center() + DOWN * 0.16)
 
@@ -191,7 +191,7 @@ class PolicyGradientAndXRayGRPOScene(FeltScene):
         Text('π_teacher = softmax(EV/τ)', font=FONT_MONO, font_size=13, color=GOLD),
         Text('Soft Cross-Entropy loss', font=FONT_MAIN, font_size=15, color=WHITE),
         Text('Expert Iteration (×3)', font=FONT_MAIN, font_size=15, color=ICE),
-        make_pill('+0.68 / 100  (<1 ms)', fill_color=TEAL, font_size=15),
+        make_pill('+0.20 / 100  (<1 ms)', fill_color=TEAL, font_size=15),
     ).arrange(DOWN, buff=0.22)
     stu_lines.move_to(stu_p[0].get_center() + DOWN * 0.14)
 

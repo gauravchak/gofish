@@ -38,6 +38,16 @@ def _member_probs(bot, obs, legal, all_feats, after_feats=None):
         torch.tensor(q_vals, dtype=torch.float32) / 0.12, dim=-1
     ).tolist()
 
+  if pt == 'bot:rl_deepsets':
+    from ml.features import extract_deepsets_all_actions
+
+    _, card_sets, globals_list = extract_deepsets_all_actions(obs)
+    net = bot.draw_net if phase == 'DRAW' else bot.discard_net
+    q_vals = net.predict_batch(card_sets, globals_list)
+    return torch.softmax(
+        torch.tensor(q_vals, dtype=torch.float32) / 0.12, dim=-1
+    ).tolist()
+
   if pt == 'bot:rl_td_value':
     if phase == 'DRAW':
       val_shown, val_hidden = bot.score_draw_options(obs, compute_hidden_on_win=True)

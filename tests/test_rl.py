@@ -390,6 +390,114 @@ class TestPyTorchRLBots(unittest.TestCase):
     from game import id_to_card
     self.assertEqual(id_to_card(top_cid), az_choice)
 
+  def test_deepsets_attention_bot_and_30dim_multiplayer_features(self):
+    from ml import DeepSetsBot, extract_deepsets_all_actions, extract_state_features
+
+    # 3-player game verifies num_players_norm == 0.5 and 30-dim features!
+    eng = GameEngine()
+    eng.join_player('p0', 'A')
+    eng.join_player('p1', 'B')
+    eng.join_player('p2', 'C')
+    eng.start_match(seed=71)
+
+    obs0 = eng.get_observation(0)
+    sf = extract_state_features(obs0)
+    self.assertEqual(len(sf), AFTERSTATE_DIM)
+    self.assertEqual(AFTERSTATE_DIM, 30)
+    self.assertAlmostEqual(sf[27], 0.5, places=4)  # num_players_norm for 3P
+
+    ds = DeepSetsBot(embed_dim=24, head_dim=32, seed=19)
+    ds.epsilon = 0.0
+    recs = []
+    act_d, rec_d = ds.choose_draw(obs0, return_record=True)
+    recs.append(rec_d)
+    self.assertTrue(eng.draw(0, act_d)['ok'])
+
+    obs_disc = eng.get_observation(0)
+    acts, card_sets, globs = extract_deepsets_all_actions(obs_disc)
+    self.assertEqual(len(acts), len(obs_disc['legal_action_ids']))
+    self.assertEqual(len(card_sets[0]), 6)
+    self.assertEqual(len(card_sets[0][0]), 10)
+    self.assertEqual(len(globs[0]), 10)
+
+    disc_card, rec_disc = ds.choose_discard(obs_disc, return_record=True)
+    recs.append(rec_disc)
+    self.assertTrue(eng.discard(0, disc_card, by_index=False)['ok'])
+
+    trans = ds.build_replay_transitions(recs, 1.0)
+    loss = ds.train_batch(trans, lr=0.002)
+    self.assertGreaterEqual(loss, 0.0)
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+      p = os.path.join(tmpdir, 'ds.pt')
+      ds.save(p, metadata={'trained_games': 5})
+      reloaded = DeepSetsBot(model_path=p)
+      self.assertEqual(reloaded.metadata['trained_games'], 5)
+
+  def test_oco_bradley_terry_frank_wolfe_and_nash_averaging(self):
+    from ml.oco_ranking import (
+        compute_nash_averaging,
+        fit_bradley_terry_mle,
+        select_next_matchups,
+    )
+
+    keys = ['champ', 'contender', 'heuristic', 'tree_1ply', 'random']
+    records = {
+        ('champ', 'heuristic'): {'sweeps_w': 140, 'sweeps_l': 90, 'splits': 770, 'pairs': 1000},
+        ('champ', 'tree_1ply'): {'sweeps_w': 135, 'sweeps_l': 95, 'splits': 770, 'pairs': 1000},
+        ('contender', 'heuristic'): {'sweeps_w': 132, 'sweeps_l': 98, 'splits': 770, 'pairs': 1000},
+        ('contender', 'tree_1ply'): {'sweeps_w': 130, 'sweeps_l': 100, 'splits': 770, 'pairs': 1000},
+        ('heuristic', 'tree_1ply'): {'sweeps_w': 110, 'sweeps_l': 110, 'splits': 780, 'pairs': 1000},
+        ('random', 'heuristic'): {'sweeps_w': 5, 'sweeps_l': 350, 'splits': 645, 'pairs': 1000},
+        ('random', 'tree_1ply'): {'sweeps_w': 4, 'sweeps_l': 360, 'splits': 636, 'pairs': 1000},
+    }
+    bt = fit_bradley_terry_mle(keys, records)
+    idx = {k: i for i, k in enumerate(keys)}
+    self.assertGreater(bt['elo'][idx['champ']], bt['elo'][idx['contender']])
+    self.assertGreater(bt['elo'][idx['contender']], bt['elo'][idx['heuristic']])
+    self.assertLess(bt['elo'][idx['random']], 700.0)
+    # Anchor mean (heuristic + tree_1ply) / 2 should be 1000.0
+    self.assertAlmostEqual(
+        0.5 * (bt['elo'][idx['heuristic']] + bt['elo'][idx['tree_1ply']]),
+        1000.0,
+        places=4,
+    )
+
+    # Online Frank-Wolfe D-Optimal selector should prioritize close top contenders
+    # ('champ' vs 'contender') over blowout matchups involving 'random'.
+    picks = select_next_matchups(keys, bt, batch_size=3, pairs_per_match=100)
+    self.assertEqual(len(picks), 3)
+    self.assertEqual({picks[0]['bot_a'], picks[0]['bot_b']}, {'champ', 'contender'})
+    self.assertNotIn('random', {picks[0]['bot_a'], picks[0]['bot_b']})
+
+    # Adding the selected matchup strictly increases log det(I).
+    records[('champ', 'contender')] = {
+        'sweeps_w': 28,
+        'sweeps_l': 22,
+        'splits': 50,
+        'pairs': 100,
+    }
+    bt2 = fit_bradley_terry_mle(keys, records)
+    self.assertGreater(bt2['log_det_info'], bt['log_det_info'])
+
+    # Nash Averaging should concentrate weight on the dominant champion.
+    nash = compute_nash_averaging(keys, bt2)
+    self.assertGreater(nash['nash_mix'][idx['champ']], 0.5)
+    self.assertLess(nash['exploitability_pct'], 1.0)
+
+    # On a pure Rock-Paper-Scissors cycle, Hedge Nash Averaging should assign ~1/3 each!
+    rps_keys = ['rock', 'paper', 'scissors']
+    rps_records = {
+        ('rock', 'scissors'): {'sweeps_w': 80, 'sweeps_l': 20, 'splits': 100, 'pairs': 200},
+        ('scissors', 'paper'): {'sweeps_w': 80, 'sweeps_l': 20, 'splits': 100, 'pairs': 200},
+        ('paper', 'rock'): {'sweeps_w': 80, 'sweeps_l': 20, 'splits': 100, 'pairs': 200},
+    }
+    bt_rps = fit_bradley_terry_mle(rps_keys, rps_records, anchor_keys=())
+    nash_rps = compute_nash_averaging(rps_keys, bt_rps)
+    for w in nash_rps['nash_mix']:
+      self.assertAlmostEqual(float(w), 1.0 / 3.0, delta=0.05)
+    self.assertGreater(nash_rps['max_nontransitivity_pct'], 20.0)
+
 
 if __name__ == '__main__':
   unittest.main()

@@ -85,7 +85,16 @@ class TestBotsBehavior(unittest.TestCase):
     )
 
   def test_all_bots_take_immediate_winning_shown_card_and_win(self):
-    for key in ('novice', 'heuristic', 'tree_1ply', 'tree_2ply'):
+    for key in (
+        'novice',
+        'heuristic',
+        'bold_collector',
+        'defensive_blocker',
+        'speed_runner',
+        'tree_1ply',
+        'tree_2ply',
+        'ismcts',
+    ):
       bot = create_bot(key)
       eng = GameEngine()
       eng.join_player('bot:0', bot.name, player_type=bot.player_type)

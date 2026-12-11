@@ -2,13 +2,12 @@
 
 Visualizes:
   1. AlphaZero-Lite: 0.90*V + 0.10*P top-3 pruning -> 1-ply Expectimax +
-     opponent defense delta -> Policy Cross-Entropy improvement loop (#3, +1.68).
-  2. Solving the TD Value Paradox: how 4 diverse RL architectures (Double DQN,
-     TD Value, X-Ray GRPO, PPO) combine via Soft Probability Averaging to reach
-     #1 (+2.96 / 100 deals, z = +2.59) — beating Mode Vote (+1.32) by keeping
-     confidence margins intact!
-  3. Duplicate-Deal Luck Cancellation (67% Luck Splits vs 33% Decisive Deals) &
-     the Official 5,000-Game Strategy Advantage Leaderboard finale.
+     opponent-turn survival risk -> Policy Cross-Entropy loop (#5, 1018.1 BT-Elo).
+  2. Top-5 Ensemble Council: how 5 diverse 30/34-dim RL architectures combine via
+     Soft Probability Averaging to reach #1 (1031.0 BT-Elo, +3.24/100, z = +2.75)
+     — beating Mode Vote (+1.92) by keeping confidence margins intact!
+  3. Duplicate-Deal Luck Cancellation (65% Luck Splits vs 35% Decisive Deals) &
+     the Official Two-Stage OCO & 5,000-Game Strategy Advantage Leaderboard finale.
 """
 
 from manim import (
@@ -56,7 +55,7 @@ class AlphaZeroAndEnsembleScene(FeltScene):
   def construct(self):
     header = make_header(
         'AlphaZero-Lite, Ensembles & The 5,000-Game Leaderboard',
-        'Why Neural Search & A Council of 4 Diverse RL Bots Crown #1',
+        'Why Neural Search & A Council of 5 Diverse RL Bots Crown #1',
     )
     self.play(FadeIn(header, shift=DOWN * 0.2), run_time=0.9)
 
@@ -87,7 +86,7 @@ class AlphaZeroAndEnsembleScene(FeltScene):
         Text('Policy → CE(π_search)', font=FONT_MONO, font_size=14, color=MINT),
         Text('Value → true outcomes', font=FONT_MONO, font_size=14, color=SKY),
         Text('(never biased lookahead!)', font=FONT_MAIN, font_size=14, color=ICE),
-        make_pill('#3 Overall: +1.68/100', fill_color=TEAL, font_size=15),
+        make_pill('#5: 1018.1 BT-Elo', fill_color=TEAL, font_size=15),
     ).arrange(DOWN, buff=0.2)
     b3_txt.move_to(b3[0].get_center() + DOWN * 0.14)
 
@@ -95,7 +94,7 @@ class AlphaZeroAndEnsembleScene(FeltScene):
     arr23 = Arrow(b2.get_right() + RIGHT * 0.05, b3.get_left() + LEFT * 0.05, color=MINT, stroke_width=3.2)
 
     callout1 = make_callout(
-        'AlphaZero-Lite beats Tree 2-Level (+1.68 vs +1.44) while running ~8× faster (~3 ms vs ~25 ms)!',
+        'AlphaZero-Lite (+opp-turn risk) beats Tree 2-Level (1018.1 vs 1016.0 BT-Elo) while running 5.4× faster!',
         border_color=GOLD,
     )
     self.play(
@@ -113,16 +112,17 @@ class AlphaZeroAndEnsembleScene(FeltScene):
         run_time=0.6,
     )
 
-    council_p = make_panel(7.4, 4.1, title='Council of 4 Diverse RL Bots (Discard: 2♠ vs 8♦)', border_color=GOLD)
+    council_p = make_panel(7.4, 4.1, title='Council of 5 Diverse RL Bots (Discard: 2♠ vs 8♦)', border_color=GOLD)
     council_p.move_to([-2.65, 0.25, 0])
 
-    # Illustrative example showing WHY Soft Prob (+2.96) beats Mode Vote (+1.32)
+    # Illustrative example showing WHY Soft Prob (+3.24) beats Mode Vote (+1.92)
     rows = VGroup(
-        Text('Double DQN (+2.24): 2♠ 82% | 8♦ 18%  → Strong 2♠', font=FONT_MONO, font_size=14, color=MINT),
-        Text('PPO        (+1.16): 2♠ 76% | 8♦ 24%  → Strong 2♠', font=FONT_MONO, font_size=14, color=SKY),
-        Text('X-Ray GRPO (−0.68): 2♠ 48% | 8♦ 52%  → Coin flip 8♦', font=FONT_MONO, font_size=14, color=ICE),
-        Text('TD Value   (−1.12): 2♠ 46% | 8♦ 54%  → Coin flip 8♦', font=FONT_MONO, font_size=14, color=ICE),
-    ).arrange(DOWN, aligned_edge=LEFT, buff=0.34)
+        Text('Double DQN (+2.08): 2♠ 82% | 8♦ 18%  → Strong 2♠', font=FONT_MONO, font_size=14, color=MINT),
+        Text('PPO        (+2.60): 2♠ 76% | 8♦ 24%  → Strong 2♠', font=FONT_MONO, font_size=14, color=SKY),
+        Text('TD Value   (+1.44): 2♠ 47% | 8♦ 53%  → Coin flip 8♦', font=FONT_MONO, font_size=14, color=ICE),
+        Text('X-Ray GRPO (+0.84): 2♠ 48% | 8♦ 52%  → Coin flip 8♦', font=FONT_MONO, font_size=14, color=ICE),
+        Text('Distilled  (+0.20): 2♠ 49% | 8♦ 51%  → Coin flip 8♦', font=FONT_MONO, font_size=14, color=ICE),
+    ).arrange(DOWN, aligned_edge=LEFT, buff=0.26)
     if rows.width > 6.85:
       rows.scale_to_fit_width(6.85)
     rows.move_to(council_p[0].get_center() + DOWN * 0.18)
@@ -131,14 +131,14 @@ class AlphaZeroAndEnsembleScene(FeltScene):
     comp_p.move_to([3.85, 0.25, 0])
 
     soft_blk = VGroup(
-        make_pill('Soft Prob (#1: +2.96/100)', fill_color=TEAL, font_size=16),
-        Text('Avg 2♠ = 63%  vs  8♦ = 37%', font=FONT_MONO, font_size=15, weight='BOLD', color=MINT),
+        make_pill('Soft Prob (#1: +3.24/100)', fill_color=TEAL, font_size=16),
+        Text('Avg 2♠ = 60%  vs  8♦ = 40%', font=FONT_MONO, font_size=15, weight='BOLD', color=MINT),
         Text('Keeps confidence margins!', font=FONT_MAIN, font_size=15, color=WHITE),
     ).arrange(DOWN, buff=0.12)
 
     vote_blk = VGroup(
-        make_pill('Mode Vote (#5: +1.32/100)', fill_color='#457b9d', font_size=16),
-        Text('Votes: 2♠ (2)  vs  8♦ (2)', font=FONT_MONO, font_size=15, color=GOLD),
+        make_pill('Mode Vote (#3: +1.92/100)', fill_color='#457b9d', font_size=16),
+        Text('Votes: 2♠ (2)  vs  8♦ (3)', font=FONT_MONO, font_size=15, color=GOLD),
         Text('Discards confidence info', font=FONT_MAIN, font_size=15, color=ICE),
     ).arrange(DOWN, buff=0.12)
 
@@ -146,7 +146,7 @@ class AlphaZeroAndEnsembleScene(FeltScene):
     comp_body.move_to(comp_p[0].get_center() + DOWN * 0.14)
 
     callout2 = make_callout(
-        'Why adding TD Value & GRPO boosts Double DQN: decorrelated errors cancel under Soft Averaging!',
+        'Top-5 Soft Averaging beats every individual bot (+3.24/100, z=+2.75) by keeping confidence margins!',
         border_color=MINT,
     )
     self.play(
@@ -167,30 +167,30 @@ class AlphaZeroAndEnsembleScene(FeltScene):
     dup_lines = VGroup(
         Text('2,500 mirror pairs = 5,000 games', font=FONT_MONO, font_size=13, color=GOLD),
         Text('Same shuffled deck, seats swapped:', font=FONT_MAIN, font_size=15, color=WHITE),
-        make_pill('67% Luck Splits (1–1)', fill_color='#4b5c56', font_size=15),
+        make_pill('65% Luck Splits (1–1)', fill_color='#4b5c56', font_size=15),
         Text('Cards decided both seats', font=FONT_MAIN, font_size=14, color=ICE),
-        make_pill('33% Decisive Skill (2–0 / 0–2)', fill_color=TEAL, font_size=15),
-        Text('Soft Ensemble: 445–371 (54.5%)', font=FONT_MONO, font_size=14, weight='BOLD', color=MINT),
-        Text('McNemar z = +2.59  (p < 0.01!)', font=FONT_MONO, font_size=14, weight='BOLD', color=GOLD),
+        make_pill('35% Decisive Skill (2–0 / 0–2)', fill_color=TEAL, font_size=15),
+        Text('Soft Ensemble: 474–393 (54.7%)', font=FONT_MONO, font_size=14, weight='BOLD', color=MINT),
+        Text('McNemar z = +2.75 (p < 0.006!)', font=FONT_MONO, font_size=14, weight='BOLD', color=GOLD),
     ).arrange(DOWN, buff=0.16)
     dup_lines.move_to(dup_p[0].get_center() + DOWN * 0.14)
 
-    # Right: Official 5,000-Game Advantage Leaderboard Bar Chart (real JSON numbers!)
+    # Right: Official Two-Stage OCO & 5,000-Game Advantage Leaderboard (real JSON!)
     lb_p = make_panel(7.8, 4.2, title='Official 5,000-Game Excess Advantage / 100 Deals', border_color=GOLD)
     lb_p.move_to([2.3, 0.25, 0])
 
-    # Real numbers from models/advantage_leaderboard.json (100K training run)
+    # Real numbers from models/advantage_leaderboard.json (30/34-dim 100K run)
     entries = [
-        ('#1 Soft Ensemble', 2.96, '+2.96  z=+2.59', MINT),
-        ('#2 Double DQN', 2.24, '+2.24  z=+2.04', TEAL),
-        ('#3 AlphaZero-Lite', 1.68, '+1.68  z=+1.46', GOLD),
-        ('#4 Tree 2-Level', 1.44, '+1.44  z=+1.29', SKY),
-        ('#5 Mode Ensemble', 1.32, '+1.32  z=+1.15', SKY),
-        ('#6 PPO Gradient', 1.16, '+1.16  z=+1.00', VIOLET),
-        ('#7 Rollout Distill', 0.68, '+0.68  z=+0.58', ICE),
+        ('#1 Soft Ensemble', 3.24, '+3.24  z=+2.75', MINT),
+        ('#2 Double DQN', 2.08, '+2.08  61%Nash', TEAL),
+        ('#3 Mode Ensemble', 1.92, '+1.92  23%Nash', SKY),
+        ('#4 PPO Gradient', 2.60, '+2.60  z=+2.19', VIOLET),
+        ('#5 AlphaZero-Lite', 1.20, '+1.20  1018Elo', GOLD),
+        ('#6 Tree 2-Level', 1.44, '+1.44  1016Elo', ICE),
+        ('#7 TD Value', 1.44, '+1.44  1012Elo', ICE),
     ]
     lb_rows = VGroup(*[
-        make_bar_row(name, val / 3.1, tag, bar_color=col, max_bar_w=2.55, label_w=2.15)
+        make_bar_row(name, val / 3.4, tag, bar_color=col, max_bar_w=2.55, label_w=2.15)
         for name, val, tag, col in entries
     ]).arrange(DOWN, aligned_edge=LEFT, buff=0.17)
     lb_rows.move_to(lb_p[0].get_center() + DOWN * 0.16)

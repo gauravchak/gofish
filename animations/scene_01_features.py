@@ -1,7 +1,7 @@
 """Scene 1: Suit-Invariant Feature Engineering & CardMLP Architecture.
 
 Explains how ml/features.py compresses a 6-card hand, live unseen outs, and
-opponent memory into 24 afterstate features (+4 action deltas = 28 dims) so
+opponent memory into 30 afterstate features (+4 action deltas = 34 dims) so
 tiny PyTorch MLPs learn Two-Sets-of-3 without wasting capacity on suit symmetry.
 """
 
@@ -47,13 +47,13 @@ from animations.theme import (
 
 
 class SuitInvariantFeaturesScene(FeltScene):
-  """Visual tour of ml/features.py (24 afterstate / 28 action dims) -> CardMLP."""
+  """Visual tour of ml/features.py (30 afterstate / 34 action dims) -> CardMLP."""
 
   def construct(self):
     # --- ACT 1: Title & Why Suit Symmetry Matters ---
     header = make_header(
         'How GoFish RL Bots See Your Hand',
-        'From 52 Raw Cards  →  24 Suit-Invariant Features (+4 Action = 28 dims)',
+        'From 52 Raw Cards  →  30 Suit-Invariant & 3P/4P Features (+4 Action = 34 dims)',
     )
     self.play(FadeIn(header, shift=DOWN * 0.2), run_time=0.9)
 
@@ -188,23 +188,23 @@ class SuitInvariantFeaturesScene(FeltScene):
     self.play(Indicate(good_card, color=MINT, scale_factor=1.12), run_time=0.7)
     self.wait(1.4)
 
-    # --- ACT 4: Full 24 / 28-Dim Feature Vector -> CardMLP ---
+    # --- ACT 4: Full 30 / 34-Dim Feature Vector -> CardMLP ---
     self.play(
         FadeOut(VGroup(opp_panel, opp_cards, opp_note, dec_panel, dec_rows)),
         run_time=0.6,
     )
 
     f_groups = VGroup(
-        make_pill('Hand Structure (11 dims)', fill_color=TEAL, font_size=17),
-        make_pill('Live Outs & Ready Hand (7 dims)', fill_color='#21766b', font_size=17),
-        make_pill('Opponent Memory & Defense (6 dims)', fill_color=CORAL, font_size=17),
-        make_pill('+ Action Deltas: DRAW / DISCARD (+4 dims)', fill_color='#457b9d', font_size=17),
+        make_pill('Hand Structure & Centrality (14 dims)', fill_color=TEAL, font_size=16),
+        make_pill('Live Outs & Ready Hand (7 dims)', fill_color='#21766b', font_size=16),
+        make_pill('Opponent Defense & 3P/4P Table (9 dims)', fill_color=CORAL, font_size=16),
+        make_pill('+ Action Deltas: DRAW / DISCARD (+4 dims)', fill_color='#457b9d', font_size=16),
     ).arrange(DOWN, aligned_edge=LEFT, buff=0.26)
     f_groups.move_to([-3.65, 0.2, 0])
 
     mlp = make_mlp_diagram(
         layer_sizes=(6, 5, 5, 1),
-        layer_labels=['24 / 28', '64 (Tanh)', '64 (Tanh)', '1'],
+        layer_labels=['30 / 34', '64 (Tanh)', '64 (Tanh)', '1'],
         colors=[SKY, TEAL, TEAL, GOLD],
         width=4.2,
         height=2.9,
@@ -227,7 +227,7 @@ class SuitInvariantFeaturesScene(FeltScene):
       out_desc.next_to(mlp_title, RIGHT, buff=0.2)
 
     callout4 = make_callout(
-        'Every RL bot shares this compact 24/28-dim encoder — fast 0.2 ms inference & 100K-game learning!',
+        'Every RL bot shares this compact 30/34-dim encoder — fast 0.2 ms inference & 100K-game 2P/3P/4P learning!',
         border_color=GOLD,
     )
     self.play(

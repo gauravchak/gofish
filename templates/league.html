@@ -111,6 +111,7 @@
   <script>
     const TRACKED = [
       {key: 'rl_alphazero', label: 'RL + Tree (AlphaZero-Lite)', color: '#ffbe0b'},
+      {key: 'rl_deepsets', label: 'RL Card-Attention DeepSets', color: '#ff6b6b'},
       {key: 'rl_policy_gradient', label: 'RL PPO Policy Gradient', color: '#80ed99'},
       {key: 'rl_q_learning', label: 'RL Double DQN', color: '#4cc9f0'},
       {key: 'rl_td_value', label: 'RL TD Value', color: '#f77f00'},
@@ -142,10 +143,16 @@
         ? allRows
         : allRows.filter((r) => r.category !== 'starter');
 
+      const hasOco = allRows.some((r) => typeof r.bt_elo === 'number');
+      const oco = advantageData.oco_summary || null;
+
       const sub = document.getElementById('advSubtitle');
+      const ocoText = (oco && oco.adaptive_games > 0)
+        ? ` + ${oco.adaptive_games.toLocaleString()} Online Frank-Wolfe D-Optimal adaptive H2H games (log det I: +${oco.log_det_gain})`
+        : '';
       sub.innerText =
         `Excess skill advantage over ${advantageData.baseline_description} ` +
-        `(${advantageData.games_per_bot.toLocaleString()} paired duplicate games / strategy · updated ${advantageData.generated_at}).`;
+        `(${advantageData.games_per_bot.toLocaleString()} anchor games / strategy${ocoText} · updated ${advantageData.generated_at}).`;
 
       const maxAbs = Math.max(
         1.5,
@@ -156,16 +163,28 @@
       const tbl = document.createElement('table');
       const thead = document.createElement('thead');
       const hr = document.createElement('tr');
-      [
-        '#',
-        'Strategy',
-        'Excess / 100 Deals',
-        'Decisive Win%',
-        'Sweeps (2-0 / 0-2)',
-        '5k Win% (±SE)',
-        'Heur / Tree1',
-        'McNemar z',
-      ].forEach((h) => {
+      const headers = hasOco
+        ? [
+            '#',
+            'Strategy',
+            'BT-Elo (±95% CI)',
+            'Excess / 100 Deals',
+            'Decisive Win%',
+            '5k Win% (±SE)',
+            'Nash %',
+            'McNemar z',
+          ]
+        : [
+            '#',
+            'Strategy',
+            'Excess / 100 Deals',
+            'Decisive Win%',
+            'Sweeps (2-0 / 0-2)',
+            '5k Win% (±SE)',
+            'Heur / Tree1',
+            'McNemar z',
+          ];
+      headers.forEach((h) => {
         const th = document.createElement('th');
         th.innerText = h;
         hr.appendChild(th);
@@ -193,6 +212,14 @@
           tdName.appendChild(tag);
         }
         tr.appendChild(tdName);
+
+        if (hasOco) {
+          const tdElo = document.createElement('td');
+          tdElo.style.fontWeight = 'bold';
+          tdElo.style.color = r.bt_elo >= 1015 ? '#80ed99' : (r.bt_elo <= 985 ? '#ff8fa3' : '#ffd166');
+          tdElo.innerText = `${r.bt_elo.toFixed(1)} ±${r.bt_ci95.toFixed(1)}`;
+          tr.appendChild(tdElo);
+        }
 
         const tdAdv = document.createElement('td');
         const wrap = document.createElement('div');
@@ -222,17 +249,27 @@
         tdDec.innerText = `${r.decisive_win_pct.toFixed(1)}%`;
         tr.appendChild(tdDec);
 
-        const tdSw = document.createElement('td');
-        tdSw.innerText = `${r.sweeps_win}–${r.sweeps_loss}`;
-        tr.appendChild(tdSw);
+        if (!hasOco) {
+          const tdSw = document.createElement('td');
+          tdSw.innerText = `${r.sweeps_win}–${r.sweeps_loss}`;
+          tr.appendChild(tdSw);
+        }
 
         const tdWin = document.createElement('td');
         tdWin.innerText = `${r.win_pct.toFixed(2)}% ±${r.se_pct.toFixed(2)}%`;
         tr.appendChild(tdWin);
 
-        const tdSplit = document.createElement('td');
-        tdSplit.innerText = `${r.vs_heuristic_pct.toFixed(1)}% / ${r.vs_tree1_pct.toFixed(1)}%`;
-        tr.appendChild(tdSplit);
+        if (hasOco) {
+          const tdNash = document.createElement('td');
+          const nw = typeof r.nash_weight_pct === 'number' ? r.nash_weight_pct : 0;
+          tdNash.style.color = nw >= 5.0 ? '#ffd166' : '#a8dadc';
+          tdNash.innerText = nw > 0 ? `${nw.toFixed(1)}%` : '—';
+          tr.appendChild(tdNash);
+        } else {
+          const tdSplit = document.createElement('td');
+          tdSplit.innerText = `${r.vs_heuristic_pct.toFixed(1)}% / ${r.vs_tree1_pct.toFixed(1)}%`;
+          tr.appendChild(tdSplit);
+        }
 
         const tdZ = document.createElement('td');
         const pill = document.createElement('span');
@@ -249,6 +286,20 @@
       wrapScroll.className = 'table-scroll';
       wrapScroll.appendChild(tbl);
       box.appendChild(wrapScroll);
+
+      if (oco && oco.top_h2h && oco.top_h2h.length) {
+        const h2hDiv = document.createElement('div');
+        h2hDiv.style.marginTop = '12px';
+        h2hDiv.style.fontSize = '12px';
+        h2hDiv.style.color = '#d8f3dc';
+        const topLines = oco.top_h2h.slice(0, 6).map(
+          (m) => `${m.name_a} vs ${m.name_b}: ${m.sweeps_a}–${m.sweeps_b} (${m.decisive_pct_a.toFixed(1)}% decisive, ${m.games}g)`
+        );
+        h2hDiv.innerText =
+          `🔬 OCO Frank-Wolfe Key Head-to-Head Playoffs (Max Non-Transitivity: ${oco.max_nontransitivity_pct}%): ` +
+          topLines.join(' · ');
+        box.appendChild(h2hDiv);
+      }
     }
 
     function colorClass(label) {
@@ -488,6 +539,7 @@
       });
 
       active.forEach((t) => {
+        if (!hist.every((h) => h.elos && h.elos[t.key] !== undefined)) return;
         const pts = hist.map((h, i) => `${xPos(i).toFixed(1)},${yPos(h.elos[t.key]).toFixed(1)}`).join(' ');
         const poly = document.createElementNS(ns, 'polyline');
         poly.setAttribute('fill', 'none');
@@ -537,7 +589,7 @@
       const tbl = document.createElement('table');
       const thead = document.createElement('thead');
       const hr = document.createElement('tr');
-      ['Gen (Games)', 'AlphaZero', 'PPO', 'Double DQN', 'TD Value', 'Heuristic', 'Tree 1-Ply', 'Tree 2-Ply'].forEach((h) => {
+      ['Gen (Games)', 'AlphaZero', 'DeepSets', 'PPO', 'Double DQN', 'TD Value', 'Heuristic', 'Tree 1-Ply', 'Tree 2-Ply'].forEach((h) => {
         const th = document.createElement('th'); th.innerText = h; hr.appendChild(th);
       });
       thead.appendChild(hr); tbl.appendChild(thead);
@@ -548,6 +600,7 @@
         const cols = [
           `Gen ${row.generation} (${row.games_total.toLocaleString()})`,
           row.elos.rl_alphazero,
+          row.elos.rl_deepsets,
           row.elos.rl_policy_gradient,
           row.elos.rl_q_learning,
           row.elos.rl_td_value,
@@ -557,7 +610,7 @@
         ];
         cols.forEach((val, idx) => {
           const td = document.createElement('td');
-          td.innerText = idx === 0 ? String(val) : String(Math.round(val));
+          td.innerText = idx === 0 ? String(val) : (val !== undefined ? String(Math.round(val)) : '—');
           tr.appendChild(td);
         });
         tbody.appendChild(tr);

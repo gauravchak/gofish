@@ -19,6 +19,7 @@ SCENES = (
     ('animations/scene_02_td_and_ddqn.py', 'ValueAndDDQNScene'),
     ('animations/scene_03_ppo_and_grpo.py', 'PolicyGradientAndXRayGRPOScene'),
     ('animations/scene_04_alphazero_and_ensemble.py', 'AlphaZeroAndEnsembleScene'),
+    ('animations/scene_05_oco_ranking.py', 'OCORankingScene'),
 )
 
 QUALITY_FLAGS = {

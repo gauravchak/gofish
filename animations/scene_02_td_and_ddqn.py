@@ -206,7 +206,7 @@ class ValueAndDDQNScene(FeltScene):
         Text('y  = r + γ · Q_target(s′, a*)', font=FONT_MONO, font_size=17, weight='BOLD', color=MINT),
         Text('• Decoupled Online & Target nets (τ = 0.005)', font=FONT_MAIN, font_size=16, color=WHITE),
         Text('• 50K Experience Replay + 15% MC blend', font=FONT_MAIN, font_size=16, color=ICE),
-        Text('• 0.2 ms/move  →  +2.24 / 100 (z = +2.04)', font=FONT_MONO, font_size=16, weight='BOLD', color=GOLD),
+        Text('• 0.2 ms/move  →  1028.6 BT-Elo (61% Nash!)', font=FONT_MONO, font_size=15, weight='BOLD', color=GOLD),
     ).arrange(DOWN, aligned_edge=LEFT, buff=0.22)
     r_lines.move_to(right_p[0].get_center() + DOWN * 0.14)
 
