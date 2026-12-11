@@ -5,6 +5,13 @@ family.json
 data/
 *.enc
 
+# Rendered Manim animations (only check in Python source scripts in animations/)
+media/
+*.mp4
+*.mov
+*.webm
+.DS_Store
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[codz]

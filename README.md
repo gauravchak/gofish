@@ -24,7 +24,7 @@ A mobile-first multiplayer family card game — and a hands-on learning project 
   1. **Draw** 1 card from either the **Hidden Deck** (`T`) or the face-up **Shown Pile** (`S`).
   2. **Discard** 1 card from your 7 cards onto the Shown Pile.
      - *House rule:* If you picked from the **Shown Pile**, you cannot put that exact same card right back down on the same turn.
-- **Game end:** If your remaining 6 cards form two valid sets of 3, you win! If the Hidden Deck runs out first, the game is a draw.
+- **Game end:** If your remaining 6 cards form two valid sets of 3, you win! If the Hidden Deck runs out (or the 160-turn safety limit is reached) first, the game is a draw.
 
 ---
 
@@ -105,6 +105,7 @@ gofish/
 │   └── logger.py           # JSONL / .jsonl.gz trajectory logger (schema v2)
 ├── bots/                   # Classical bots (Random, Novice, Heuristic, 1- & 2-Ply Tree)
 ├── ml/                     # PyTorch RL bots (TD, Double DQN, PPO, X-Ray GRPO, Distill, AlphaZero, Ensembles)
+├── animations/             # ManimCommunity Python scripts to render RL explainer videos
 ├── models/                 # Pre-trained PyTorch checkpoints (models/*.pt)
 ├── scripts/                # Headless evaluation, RL training, & league benchmarks
 └── tests/                  # 50 unit, Flask API, & Playwright browser E2E tests
@@ -122,10 +123,18 @@ python3 -m scripts.evaluate --bot-a rl_ensemble_soft --bot-b tree_2ply --games 6
 python3 -m scripts.league --generations 10 --games-per-gen 10000
 
 # Train X-Ray GRPO (duplicate deals) & Rollout Teacher Distillation
-python3 -m scripts.train_variance_reduced --grpo-batches 10 --games-per-batch 10000
+python3 -m scripts.train_variance_reduced --grpo-batches 10 --games-per-batch 10000 --distill-iters 3 --distill-states 600 --distill-worlds 16
 
 # Recompute the official 5,000-game Strategy Advantage Leaderboard for /league
 python3 -m scripts.benchmark_advantage --pairs-per-opp 1250
+```
+
+### Render Animated RL Explainer Videos (Optional — ManimCommunity)
+All animation scripts live in `animations/` and use zero-LaTeX Pango rendering (rendered MP4s go to gitignored `media/`):
+```bash
+# macOS prerequisites: brew install ffmpeg cairo pango pkgconf
+pip install -r requirements-viz.txt
+python3 -m animations.render_all --quality medium   # 720p30 MP4s in media/videos/
 ```
 
 ---
