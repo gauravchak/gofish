@@ -31,7 +31,7 @@ In [`templates/index.html`](../templates/index.html), every region of the screen
 
 Because JavaScript can grab any element by its `id` with `document.getElementById('...')`, **the exact same `div` changes both its message and what tapping a card does depending on the game state!**
 
-### Example: Reordering vs. Putting Down a Card
+### Example: Reordering vs. Putting Down a Card *(simplified from `templates/index.html`)*
 
 In `refresh()`, JavaScript checks two booleans from `/state`:
 
@@ -69,7 +69,7 @@ const canDiscard = Boolean(
 
 If JavaScript blindly ran `handEl.innerHTML = ''` every 750ms while polling `/state`, tapping a card on a phone would occasionally fail because the card DOM node gets destroyed mid-tap!
 
-To prevent this, [`templates/index.html`](../templates/index.html) keeps **cache keys** like `lastHandKey`, `lastPlayersBarKey`, `lastLeaderboardKey`, and `lastRecentGamesKey`:
+To prevent this, [`templates/index.html`](../templates/index.html) keeps **cache keys** like `lastHandKey` (tracking `hand`, `canDiscard`, `lock`, `drawn`, `sets`, and `armed`), `lastPlayersBarKey`, `lastLeaderboardKey`, and `lastRecentGamesKey` *(simplified below)*:
 
 ```javascript
 const handKey = JSON.stringify({hand: data.hand, canDiscard, forbidden: data.forbidden_discard_idx});
@@ -89,6 +89,9 @@ Whenever nothing changed between polls, JavaScript skips rebuilding `#hand`, kee
 - **Browser Identity (Cookies, Not IP):** Each browser receives a signed `HttpOnly` cookie (`device_id`) so two phones on the same home Wi-Fi never collide on IP address, and refreshing a tab reconnects you to your seat.
 - **Encrypted at Rest (`game/crypto_store.py`):** Each family's leaderboard and last 5 games are encrypted on disk with **AES-256-GCM** using a `scrypt`-derived key held in RAM only while the room is active.
 - **WhatsApp-Style Ephemeral Chat:** Chat messages are **never** saved on the server; they sit in a recipient's RAM-only outbox until their next `/state` poll pops and deletes them, and are stored only in `localStorage` on each player's device.
+- **Thread Safety (`room.lock`):** Because multiple family phones poll `/state` or `POST /draw` concurrently while `_bot_turn_loop` plays computer turns in a background thread, every `RoomState` wraps `GameEngine` mutations in a `threading.Lock` so two requests can never pop the same card from `engine.deck`.
+- **Client Polish vs. Server Authority:** Disabling a locked card in JavaScript (`isLocked`) gives instant visual feedback, but the *real* anti-cheat rule is always enforced on the server inside `GameEngine.discard()` ([`game/engine.py`](../game/engine.py)).
+- **UI Card Order vs. Canonical ML Order:** Tapping a card to `/reorder` or `/sort_hand` only changes your visual hand order; `GameEngine.get_observation()` always runs `sort_cards()` so bots and logs stay 100% invariant to how humans organize their cards.
 
 ---
 

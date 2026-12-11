@@ -6,9 +6,9 @@ Why is this the highest-ceiling RL method?
   2. Neural Value Network V(s) evaluates the leaves of the lookahead tree.
   3. TRUE ALPHAZERO SELF-PLAY LOOP:
        - AlphaZero plays training games using its own Policy+Value+Search tree.
-       - Every turn produces a search-improved policy target pi_search AND
-         search value estimate v_search.
-       - The Value Network trains toward blended (game_outcome, v_search).
+       - Every turn produces a search-improved policy target pi_search.
+       - The Value Network trains strictly on unbiased game outcomes + live
+         target-net TD (never optimistic 1-player lookahead values).
        - The Policy Networks train via Cross-Entropy to imitate pi_search!
      Better search -> better neural nets -> even better search next generation!
 """

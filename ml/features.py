@@ -1,4 +1,4 @@
-"""Shared, suit-invariant feature extractors for all three RL algorithms.
+"""Shared, suit-invariant feature extractors for all PyTorch RL algorithms.
 
 Every feature is computed strictly from information legally visible to the
 acting player (hand, discard pile, public_history, deck_remaining).

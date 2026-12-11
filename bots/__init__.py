@@ -1,7 +1,7 @@
 """Bot registry and Elo-based auto-matching for the web lobby and benchmarks.
 
-If PyTorch is installed (pip install -r requirements-ml.txt), the three trained
-RL bots are automatically registered and loaded from models/*.pt. Otherwise the
+If PyTorch is installed (pip install -r requirements-ml.txt), the trained PyTorch
+RL and Ensemble bots are automatically registered and loaded from models/*.pt. Otherwise the
 game runs cleanly with human + Random/Beginner/Heuristic/Tree players.
 """
 
