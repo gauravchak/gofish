@@ -14,14 +14,95 @@ Skill Elo ratings in family.json!
 """
 
 import copy
+import math
 import random
+import threading
 
 from bots import HAS_TORCH, create_bot
-from bots.heuristic import VALID_SET_MASKS
+from bots.heuristic import (
+    VALID_SET_MASKS,
+    is_winning_hand_ids,
+    score_hand,
+)
 from game.engine import GameEngine
 from game.rules import card_label, card_to_id, id_to_card, sort_cards
 
 _VALID_SET_MASK_LIST = tuple(sorted(VALID_SET_MASKS))
+_OPENING_TD_LOCK = threading.Lock()
+_OPENING_TD_BOT = None
+
+
+def _get_opening_td_bot():
+  """Returns a cached TDValueBot instance for sub-millisecond deal checks."""
+  global _OPENING_TD_BOT
+  if not HAS_TORCH:
+    return None
+  if _OPENING_TD_BOT is None:
+    with _OPENING_TD_LOCK:
+      if _OPENING_TD_BOT is None:
+        _OPENING_TD_BOT = create_bot('rl_td_value')
+  return _OPENING_TD_BOT
+
+
+def estimate_opening_win_probs(
+    hands,
+    shown_card,
+    deck_remaining,
+    starter_idx=0,
+    use_torch=True,
+):
+  """Estimates per-seat opening win probabilities via calibrated softmax (<1 ms).
+
+  Used to reject overly lopsided starting deals (min prob < 1/(2n)) before
+  live web games start, falling back to Heuristic hand scores when PyTorch
+  is not installed.
+  """
+  del starter_idx
+  n = len(hands)
+  if n <= 0:
+    return []
+
+  hand_id_lists = [sorted(card_to_id(c) for c in h) for h in hands]
+  pre_wins = [is_winning_hand_ids(h_ids) for h_ids in hand_id_lists]
+  if any(pre_wins):
+    win_count = sum(1 for w in pre_wins if w)
+    return [(1.0 / win_count) if w else 0.0 for w in pre_wins]
+
+  shown_id = card_to_id(shown_card)
+  full_mask = (1 << 52) - 1
+  unseens = []
+  for h_ids in hand_id_lists:
+    unseen = full_mask ^ (1 << shown_id)
+    for cid in h_ids:
+      unseen ^= 1 << cid
+    unseens.append(unseen)
+
+  logits = None
+  td_bot = _get_opening_td_bot() if use_torch else None
+  if td_bot is not None:
+    from ml.features import extract_afterstate_features
+
+    feat_rows = [
+        extract_afterstate_features(
+            h_ids, unseen, deck_remaining, set(), set(), num_players=n
+        )
+        for h_ids, unseen in zip(hand_id_lists, unseens)
+    ]
+    preds = td_bot.net.predict_batch(feat_rows)
+    logits = []
+    for p in preds:
+      clamped = min(max(float(p), 1e-4), 1.0 - 1e-4)
+      logits.append(1.5 * math.log(clamped / (1.0 - clamped)))
+  else:
+    logits = [
+        0.015 * score_hand(h_ids, unseen)
+        for h_ids, unseen in zip(hand_id_lists, unseens)
+    ]
+
+  max_l = max(logits)
+  exps = [math.exp(x - max_l) for x in logits]
+  total = sum(exps)
+  return [e / total for e in exps]
 
 
 def _min_cards_to_win(hand_cards):
