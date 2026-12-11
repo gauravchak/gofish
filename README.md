@@ -9,7 +9,8 @@ A mobile-first multiplayer family card game — and a hands-on learning project 
 1. **A Fun Family Card Game:** Play 2–4 player **Two-Sets-of-3** on phones, tablets, or laptops — with **Phone a Friend** bot coaching, **WhatsApp-style zero-server-storage chat**, **automatic post-game Skill vs. Luck replays**, **Turn-by-Turn Play Quality %**, **Buried Discard Pile inspection**, and **Rank/Suit hand sorting**.
 2. **A Teaching Journey for Students:**
    - **[How to Build Web Apps (Flask + JavaScript Guide)](docs/WEB_APP_GUIDE.md)** — Learn how Flask routes, `div id="..."` DOM updates (switching tap-to-reorder vs. tap-to-discard on your turn), cookies, and Playwright E2E tests work.
-   - **[How the Bots Think (Non-ML, PyTorch RL Theory, & Ensembles)](docs/BOTS.md)** — Written in inverted-pyramid style covering Random/Heuristic/Expectimax bots, 6 PyTorch RL algorithms (TD($\lambda$), Double DQN, PPO, X-Ray GRPO, Distillation, AlphaZero-Lite), and Ensemble bots.
+   - **[How the Bots Think (Non-ML, PyTorch RL Theory, & Ensembles)](docs/BOTS.md)** — Inverted-pyramid guide covering Classical bots, 3 human-like Personalities, Belief Search (ISMCTS), 7 PyTorch RL architectures (30/34-dim TD, Double DQN, PPO, X-Ray GRPO, Distillation, AlphaZero-Lite, Card-Attention DeepSets), and Top-5 Ensembles.
+   - **[How We Rank 18 Bots (Duplicate Deals, Online Frank-Wolfe OCO, & Nash Averaging)](docs/RANKING.md)** — Approachable ML engineering deep dive into convex Bradley-Terry MLE, sequential D-Optimal experimental design, Sherman-Morrison batching, and Hedge Nash Averaging.
 
 ---
 
@@ -67,7 +68,7 @@ GOFISH_HOST="$(ipconfig getifaddr en0)" python3 app.py
    - **📞 Phone a Friend:** Available on your turn to ask any bot coach for its recommended draw or ranked discard options (coached games are tagged `📞 Coached` in the post-game summary).
    - **Hand Tools & Table Memory:** Tap **Sort Rank** / **Sort Suit** to organize your cards, watch valid 3-card sets auto-highlight in green, toggle **2-tap discard** for extra safety, or expand the **Buried Discard Pile** to check dead cards.
    - **Post-Game Skill, Play Quality %, & Turn-by-Turn Replay:** Automatically replays the exact deck across RL bots, grades your turn-by-turn **Play Quality %** and **Incremental Win Prob**, and saves a collapsible **Turn-by-Turn Replay** in your **Last 5 Games** drawer.
-   - **🧪 `/league` Lab:** Visit `http://localhost:7171/league` to inspect the 5,000-game Strategy Advantage Leaderboard (100K-trained RL models), Ask-a-Bot sandbox, and RL Training Progression.
+   - **🧪 `/league` Lab:** Visit `http://localhost:7171/league` to inspect the Two-Stage OCO Bradley-Terry & 5,000-game Advantage Leaderboard across all **18 bots** (led by **RL Ensemble Soft Prob** at **1031.0 BT-Elo / +3.24 excess per 100 deals, $z=+2.75$**), Ask-a-Bot sandbox, and RL Training Progression.
 
 ---
 
@@ -92,10 +93,11 @@ gofish/
 ├── app.py                  # Multi-room Flask server, cookie identity, & bot worker
 ├── docs/
 │   ├── WEB_APP_GUIDE.md    # Student guide: Flask, JS DOM updates, & Playwright
-│   └── BOTS.md             # Inverted-pyramid guide to Classical, RL, & Ensemble bots
+│   ├── BOTS.md             # Inverted-pyramid guide to Classical, RL, Personalities & Ensembles
+│   └── RANKING.md          # ML engineering guide: Duplicate Deals, OCO Frank-Wolfe & Nash Averaging
 ├── templates/
 │   ├── index.html          # Passphrase gate, mobile Game/Chat tabs, & Leaderboard UI
-│   └── league.html         # Live Bot Lab & Training Progression (/league)
+│   └── league.html         # Live Bot Lab, OCO Bradley-Terry Leaderboard & Training Progression (/league)
 ├── game/
 │   ├── rules.py            # Pure card math: 0..51 card IDs, valid sets, win checking
 │   ├── engine.py           # Headless GameEngine (used by web UI, bots, and tests)
@@ -103,12 +105,12 @@ gofish/
 │   ├── crypto_store.py     # scrypt key derivation + AES-256-GCM encrypted family files
 │   ├── family.py           # Skill Leaderboard, Elo, & Last 5 Games persistence
 │   └── logger.py           # JSONL / .jsonl.gz trajectory logger (schema v2)
-├── bots/                   # Classical bots (Random, Novice, Heuristic, 1- & 2-Ply Tree)
-├── ml/                     # PyTorch RL bots (TD, Double DQN, PPO, X-Ray GRPO, Distill, AlphaZero, Ensembles)
-├── animations/             # ManimCommunity Python scripts to render RL explainer videos
-├── models/                 # Pre-trained PyTorch checkpoints (models/*.pt)
-├── scripts/                # Headless evaluation, RL training, & league benchmarks
-└── tests/                  # 50 unit, Flask API, & Playwright browser E2E tests
+├── bots/                   # Classical bots (Random, Novice, Heuristic, 1-/2-Ply Tree, ISMCTS, 3 Personalities)
+├── ml/                     # 30/34-dim PyTorch RL bots (TD, DDQN, DeepSets, PPO, GRPO, Distill, AlphaZero, Ensembles) + OCO ranking
+├── animations/             # 5 ManimCommunity Python scripts to render RL & OCO ranking videos
+├── models/                 # Pre-trained 100K-game PyTorch checkpoints (models/*.pt) & OCO leaderboard JSON
+├── scripts/                # Headless evaluation, 2P/3P/4P RL league training, & Two-Stage OCO benchmark
+└── tests/                  # 52 unit, Flask API, OCO math, & Playwright browser E2E tests
 ```
 
 ---
@@ -119,14 +121,14 @@ gofish/
 # Head-to-head paired duplicate-deal match between any two bots
 python3 -m scripts.evaluate --bot-a rl_ensemble_soft --bot-b tree_2ply --games 60
 
-# Train TD Value, Double DQN, PPO, & AlphaZero-Lite (e.g., 100,000 games)
+# Train TD Value, Double DQN, DeepSets, PPO, & AlphaZero-Lite (2P/3P/4P curriculum, 100,000 games)
 python3 -m scripts.league --generations 10 --games-per-gen 10000
 
 # Train X-Ray GRPO (duplicate deals) & Rollout Teacher Distillation
 python3 -m scripts.train_variance_reduced --grpo-batches 10 --games-per-batch 10000 --distill-iters 3 --distill-states 600 --distill-worlds 16
 
-# Recompute the official 5,000-game Strategy Advantage Leaderboard for /league
-python3 -m scripts.benchmark_advantage --pairs-per-opp 1250
+# Recompute the Two-Stage Official Advantage + Online Frank-Wolfe OCO Leaderboard for /league
+python3 -m scripts.benchmark_advantage --pairs-per-opp 1250 --oco-rounds 10
 ```
 
 ### Render Animated RL Explainer Videos (Optional — ManimCommunity)

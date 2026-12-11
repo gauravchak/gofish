@@ -680,6 +680,29 @@ def _score_discard_options(bot, obs_disc):
         }
         for cid, p in zip(legal_ids, probs)
     ]
+  elif bot.player_type == 'bot:rl_deepsets':
+    scored = bot.score_discard_options(obs_disc)
+    items = [
+        {
+            'card': card_label(id_to_card(cid)),
+            'raw': (q + 1.0) / 2.0,
+            'display': f'Q={q:+.2f}',
+        }
+        for cid, q in scored
+    ]
+  elif bot.player_type == 'bot:ismcts':
+    scored = bot.score_discard_options(obs_disc)
+    hi = max(max(v for _, v in scored), 1.0)
+    lo = min(min(v for _, v in scored), 0.0)
+    span = max(hi - lo, 1.0)
+    items = [
+        {
+            'card': card_label(id_to_card(cid)),
+            'raw': (v - lo) / span,
+            'display': f'{v:.1f}',
+        }
+        for cid, v in scored
+    ]
   elif bot.player_type == 'bot:rl_q_learning':
     from ml.features import extract_all_action_features
 
@@ -704,13 +727,13 @@ def _score_discard_options(bot, obs_disc):
         for cid, v in scored
     ]
   elif bot.player_type in ('bot:rl_td_value', 'bot:rl_alphazero'):
-    from ml.features import extract_afterstate_features
+    from ml.features import extract_afterstate_features, get_table_context
 
     v_net = (
         bot.value_bot.net if bot.player_type == 'bot:rl_alphazero' else bot.net
     )
     unseen_mask = get_unseen_mask(obs_disc)
-    nw, nd = get_next_player_hints(obs_disc)
+    nw, nd, num_p, max_opp, recency = get_table_context(obs_disc)
     rows = []
     for cid in legal_ids:
       idx = hand7.index(cid)
@@ -723,7 +746,10 @@ def _score_discard_options(bot, obs_disc):
               nw,
               nd,
               discarded_id=cid,
-              took_shown=True,
+              took_shown=obs_disc.get('last_picked_shown_id') is not None,
+              num_players=num_p,
+              any_opp_shown_picks=max_opp,
+              opp_pick_recency=recency,
           )
       )
     vals = v_net.predict_batch(rows)

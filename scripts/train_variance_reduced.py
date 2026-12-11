@@ -115,9 +115,10 @@ def train_xray_grpo(batches=4, games_per_batch=5000, seed=707):
   heur = create_bot('heuristic')
   t1 = create_bot('tree_1ply')
   novice = create_bot('novice')
-  td_opp = create_bot('rl_td_value')
-  ddqn_opp = create_bot('rl_q_learning')
-  opponents = [heur, heur, td_opp, ddqn_opp, t1, novice]
+  blocker = create_bot('defensive_blocker')
+  bold = create_bot('bold_collector')
+  runner = create_bot('speed_runner')
+  opponents = [heur, heur, t1, blocker, bold, runner, novice]
 
   print(
       f'\n=== EXPERIMENT 1: X-Ray Critic + Duplicate-Deal GRPO '
@@ -139,7 +140,7 @@ def train_xray_grpo(batches=4, games_per_batch=5000, seed=707):
     rollout_pairs = []
     for _ in range(pairs_per_batch):
       deal_cursor += 1
-      opp = rng.choice(opponents) if batch_idx > 1 else rng.choice([heur, novice, td_opp])
+      opp = rng.choice(opponents) if batch_idx > 1 else rng.choice([heur, novice, bold, runner])
       rollout_pairs.append(_play_grpo_mirror_pair(grpo, opp, deal_cursor))
       # Update every 32 mirror pairs (64 games) for low-variance GRPO steps!
       if len(rollout_pairs) >= 32:
@@ -284,15 +285,16 @@ def train_rollout_distillation(
 
 
 def run_grand_comparison():
-  """Head-to-head benchmark of ALL 6 PyTorch RL models on 100 unseen duplicate deals!"""
+  """Head-to-head benchmark of ALL 7 PyTorch RL models on 100 unseen duplicate deals!"""
   heur = create_bot('heuristic')
   t1 = create_bot('tree_1ply')
-  print('\n=== GRAND COMPARISON: ALL 6 PYTORCH RL BOTS (100 UNSEEN DUPLICATE DEALS EACH) ===')
+  print('\n=== GRAND COMPARISON: ALL 7 PYTORCH RL BOTS (100 UNSEEN DUPLICATE DEALS EACH) ===')
   for key in (
       'rl_grpo_xray',
       'rl_distilled',
       'rl_td_value',
       'rl_q_learning',
+      'rl_deepsets',
       'rl_policy_gradient',
       'rl_alphazero',
   ):

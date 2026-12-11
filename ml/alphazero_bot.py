@@ -34,6 +34,7 @@ from ml.features import (
     AFTERSTATE_DIM,
     extract_afterstate_features,
     extract_all_action_features,
+    get_table_context,
 )
 from ml.nn import CardMLP, load_checkpoint, save_checkpoint
 from ml.td_value import TDValueBot
@@ -122,12 +123,28 @@ class AlphaZeroLiteBot(BotPolicy):
       group['lr'] = lr
 
   def _expected_next_turn_value(
-      self, hand6, unseen_ids, unseen_mask, deck_rem, next_wanted, next_discarded
+      self,
+      hand6,
+      unseen_ids,
+      unseen_mask,
+      deck_rem,
+      next_wanted,
+      next_discarded,
+      num_players=2,
+      max_opp_picks=None,
+      pick_recency=0.0,
   ):
     """1-level Expectimax chance node using batched PyTorch V(s) at the leaves."""
     base_val = self.value_bot.net.predict_one(
         extract_afterstate_features(
-            hand6, unseen_mask, deck_rem, next_wanted, next_discarded
+            hand6,
+            unseen_mask,
+            deck_rem,
+            next_wanted,
+            next_discarded,
+            num_players=num_players,
+            any_opp_shown_picks=max_opp_picks,
+            opp_pick_recency=pick_recency,
         )
     )
     if not unseen_ids:
@@ -176,6 +193,9 @@ class AlphaZeroLiteBot(BotPolicy):
                   next_discarded,
                   discarded_id=hand7[i],
                   took_shown=False,
+                  num_players=num_players,
+                  any_opp_shown_picks=max_opp_picks,
+                  opp_pick_recency=pick_recency,
               )
           )
         counts.append(7)
@@ -222,7 +242,9 @@ class AlphaZeroLiteBot(BotPolicy):
     shown_id = obs['shown_card_id']
     unseen_mask = get_unseen_mask(obs)
     unseen_ids = mask_to_ids(unseen_mask)
-    next_wanted, next_discarded = get_next_player_hints(obs)
+    next_wanted, next_discarded, num_players, max_opp_picks, pick_recency = (
+        get_table_context(obs)
+    )
     deck_rem = obs['deck_remaining']
 
     # Branch 1: Take Shown ('S') — evaluate best legal discard using PyTorch V(s).
@@ -252,13 +274,24 @@ class AlphaZeroLiteBot(BotPolicy):
               next_discarded,
               discarded_id=hand7[i],
               took_shown=True,
+              num_players=num_players,
+              any_opp_shown_picks=max_opp_picks,
+              opp_pick_recency=pick_recency,
           )
       )
     val_shown = max(self.value_bot.net.predict_batch(shown_feats))
 
     # Branch 2: Draw Hidden ('T') — exact win-out check + batched PyTorch expectation.
     val_hidden = self._expected_next_turn_value(
-        hand6, unseen_ids, unseen_mask, deck_rem, next_wanted, next_discarded
+        hand6,
+        unseen_ids,
+        unseen_mask,
+        deck_rem,
+        next_wanted,
+        next_discarded,
+        num_players=num_players,
+        max_opp_picks=max_opp_picks,
+        pick_recency=pick_recency,
     )
 
     # Pure tree-evaluated values rank DRAW moves cleanly (never let noisy prior override!)
@@ -290,7 +323,9 @@ class AlphaZeroLiteBot(BotPolicy):
     legal_ids, all_action_feats = extract_all_action_features(obs)
     unseen_mask = get_unseen_mask(obs)
     unseen_ids = mask_to_ids(unseen_mask)
-    next_wanted, next_discarded = get_next_player_hints(obs)
+    next_wanted, next_discarded, num_players, max_opp_picks, pick_recency = (
+        get_table_context(obs)
+    )
     deck_rem = obs['deck_remaining']
 
     # Step 1: Extract afterstate features & catch instant winning discards.
@@ -321,7 +356,14 @@ class AlphaZeroLiteBot(BotPolicy):
     imm_vals = self.value_bot.net.predict_batch(imm_feats)
     base_feats = [
         extract_afterstate_features(
-            h6, unseen_mask, deck_rem, next_wanted, next_discarded
+            h6,
+            unseen_mask,
+            deck_rem,
+            next_wanted,
+            next_discarded,
+            num_players=num_players,
+            any_opp_shown_picks=max_opp_picks,
+            opp_pick_recency=pick_recency,
         )
         for h6 in h6_list
     ]
@@ -341,9 +383,10 @@ class AlphaZeroLiteBot(BotPolicy):
         range(len(legal_ids)), key=lambda i: guide_scores[i], reverse=True
     )
 
-    # Step 3: Exact Bellman 1-ply Expectimax on top-K candidates:
-    #   score(cid) = E[max V(h6 + draw - next_disc)] + (imm_val(cid) - base_val(h6))
-    # Preserves 100% of learned opponent-defense signal with zero double-counting!
+    # Step 3: Opponent-aware 1-ply Expectimax on top-K candidates:
+    #   score(cid) = survival_prob * lookahead_v + (imm_val(cid) - base_val(h6))
+    # Discounts lookahead when discarding a card that directly completes or feeds
+    # an active opponent's known Shown pickups!
     final_scores = list(imm_vals)
     for idx in ranked[: self.top_k_discards]:
       lookahead_v = self._expected_next_turn_value(
@@ -353,9 +396,20 @@ class AlphaZeroLiteBot(BotPolicy):
           deck_rem,
           next_wanted,
           next_discarded,
+          num_players=num_players,
+          max_opp_picks=max_opp_picks,
+          pick_recency=pick_recency,
       )
+      af = imm_feats[idx]
+      opp_danger_exact = af[19]
+      helps_next = af[12]
+      opp_win_risk = 0.0
+      if opp_danger_exact > 0.5:
+        opp_win_risk = 0.22 + 0.12 * pick_recency
+      elif helps_next > 0.0:
+        opp_win_risk = 0.04 * helps_next * (0.5 + 0.5 * pick_recency)
       defense_delta = imm_vals[idx] - base_vals[idx]
-      final_scores[idx] = lookahead_v + defense_delta
+      final_scores[idx] = (1.0 - opp_win_risk) * lookahead_v + defense_delta
 
     pick_idx, pi_target = self._sample_or_argmax(final_scores)
     card = id_to_card(legal_ids[pick_idx])
@@ -387,7 +441,9 @@ class AlphaZeroLiteBot(BotPolicy):
     legal_ids, all_action_feats = extract_all_action_features(obs)
     unseen_mask = get_unseen_mask(obs)
     unseen_ids = mask_to_ids(unseen_mask)
-    next_wanted, next_discarded = get_next_player_hints(obs)
+    next_wanted, next_discarded, num_players, max_opp_picks, pick_recency = (
+        get_table_context(obs)
+    )
     deck_rem = obs['deck_remaining']
 
     h6_list = []
@@ -403,7 +459,14 @@ class AlphaZeroLiteBot(BotPolicy):
     imm_vals = self.value_bot.net.predict_batch(imm_feats)
     base_feats = [
         extract_afterstate_features(
-            h6, unseen_mask, deck_rem, next_wanted, next_discarded
+            h6,
+            unseen_mask,
+            deck_rem,
+            next_wanted,
+            next_discarded,
+            num_players=num_players,
+            any_opp_shown_picks=max_opp_picks,
+            opp_pick_recency=pick_recency,
         )
         for h6 in h6_list
     ]
@@ -437,9 +500,22 @@ class AlphaZeroLiteBot(BotPolicy):
           deck_rem,
           next_wanted,
           next_discarded,
+          num_players=num_players,
+          max_opp_picks=max_opp_picks,
+          pick_recency=pick_recency,
       )
+      af = imm_feats[idx]
+      opp_danger_exact = af[19]
+      helps_next = af[12]
+      opp_win_risk = 0.0
+      if opp_danger_exact > 0.5:
+        opp_win_risk = 0.22 + 0.12 * pick_recency
+      elif helps_next > 0.0:
+        opp_win_risk = 0.04 * helps_next * (0.5 + 0.5 * pick_recency)
       defense_delta = imm_vals[idx] - base_vals[idx]
-      final_scores[idx] = max(0.0, min(1.0, float(lookahead_v + defense_delta)))
+      final_scores[idx] = max(
+          0.0, min(1.0, float((1.0 - opp_win_risk) * lookahead_v + defense_delta))
+      )
 
     return [(cid, final_scores[i]) for i, cid in enumerate(legal_ids)]
 

@@ -30,7 +30,7 @@ from bots.heuristic import (
     mask_to_ids,
 )
 from game.rules import card_label, id_to_card
-from ml.features import AFTERSTATE_DIM, extract_afterstate_features
+from ml.features import AFTERSTATE_DIM, extract_afterstate_features, get_table_context
 from ml.nn import CardMLP, load_checkpoint, save_checkpoint
 
 
@@ -114,6 +114,9 @@ class TDValueBot(BotPolicy):
       next_discarded,
       forbidden_id=None,
       took_shown=False,
+      num_players=2,
+      max_opp_picks=None,
+      pick_recency=0.0,
   ):
     feat_rows = []
     for i in range(7):
@@ -132,6 +135,9 @@ class TDValueBot(BotPolicy):
               next_discarded,
               discarded_id=cid,
               took_shown=took_shown,
+              num_players=num_players,
+              any_opp_shown_picks=max_opp_picks,
+              opp_pick_recency=pick_recency,
           )
       )
     return max(self.net.predict_batch(feat_rows))
@@ -141,7 +147,9 @@ class TDValueBot(BotPolicy):
     hand6 = obs['hand_ids']
     shown_id = obs['shown_card_id']
     unseen_mask = get_unseen_mask(obs)
-    next_wanted, next_discarded = get_next_player_hints(obs)
+    next_wanted, next_discarded, num_players, max_opp_picks, pick_recency = (
+        get_table_context(obs)
+    )
     deck_rem = obs['deck_remaining']
 
     # Branch 1: Take Shown ('S') — deterministic.
@@ -153,6 +161,9 @@ class TDValueBot(BotPolicy):
         next_discarded,
         forbidden_id=shown_id,
         took_shown=True,
+        num_players=num_players,
+        max_opp_picks=max_opp_picks,
+        pick_recency=pick_recency,
     )
     if val_shown >= 1.0 and not compute_hidden_on_win:
       return 1.0, 0.0
@@ -164,7 +175,14 @@ class TDValueBot(BotPolicy):
 
     base_val = self.net.predict_one(
         extract_afterstate_features(
-            hand6, unseen_mask, deck_rem, next_wanted, next_discarded
+            hand6,
+            unseen_mask,
+            deck_rem,
+            next_wanted,
+            next_discarded,
+            num_players=num_players,
+            any_opp_shown_picks=max_opp_picks,
+            opp_pick_recency=pick_recency,
         )
     )
     relevant_mask = 0
@@ -209,6 +227,9 @@ class TDValueBot(BotPolicy):
                   next_discarded,
                   discarded_id=hand7[i],
                   took_shown=False,
+                  num_players=num_players,
+                  any_opp_shown_picks=max_opp_picks,
+                  opp_pick_recency=pick_recency,
               )
           )
         counts.append(7)
@@ -255,7 +276,9 @@ class TDValueBot(BotPolicy):
     hand7 = obs['hand_ids']
     legal_ids = list(obs['legal_action_ids'])
     unseen_mask = get_unseen_mask(obs)
-    next_wanted, next_discarded = get_next_player_hints(obs)
+    next_wanted, next_discarded, num_players, max_opp_picks, pick_recency = (
+        get_table_context(obs)
+    )
     deck_rem = obs['deck_remaining']
     took_shown = obs.get('last_picked_shown_id') is not None
 
@@ -273,6 +296,9 @@ class TDValueBot(BotPolicy):
           next_discarded,
           discarded_id=cid,
           took_shown=took_shown,
+          num_players=num_players,
+          any_opp_shown_picks=max_opp_picks,
+          opp_pick_recency=pick_recency,
       )
       if is_winning_hand_ids(h6):
         card = id_to_card(cid)

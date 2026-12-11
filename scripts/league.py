@@ -29,16 +29,18 @@ import time
 import torch
 
 from bots import MODELS_DIR, RL_MODEL_PATHS, create_bot
-from bots.heuristic import get_next_player_hints, get_unseen_mask
+from bots.heuristic import get_unseen_mask
 from game import GameEngine, card_to_id, expected_score
 from ml import (
     AFTERSTATE_DIM,
     AlphaZeroLiteBot,
+    DeepSetsBot,
     PolicyGradientBot,
     QLearningBot,
     ReplayBuffer,
     TDValueBot,
     extract_afterstate_features,
+    get_table_context,
 )
 
 LEAGUE_HISTORY_PATH = os.path.join(MODELS_DIR, 'league_history.json')
@@ -82,13 +84,18 @@ def load_offline_td_samples(path):
           'discard_pile_ids': rec.get('discard_pile_ids', []),
           'public_history': rec.get('public_history', []),
       }
+      nw, nd, num_p, max_opp, recency = get_table_context(obs_view)
       feats = extract_afterstate_features(
           h6,
           get_unseen_mask(obs_view),
           rec.get('deck_remaining', 20),
-          *get_next_player_hints(obs_view),
+          nw,
+          nd,
           discarded_id=cid,
           took_shown=rec.get('last_picked_shown_id') is not None,
+          num_players=num_p,
+          any_opp_shown_picks=max_opp,
+          opp_pick_recency=recency,
       )
       rew = float(rec.get('reward', 0.0))
       outcome_01 = 1.0 if rew > 0 else (0.0 if rew < 0 else 0.5)
@@ -147,43 +154,50 @@ def _afterstate_from_discard(obs, discarded_card):
   hand7 = obs['hand_ids']
   idx = hand7.index(cid)
   h6 = hand7[:idx] + hand7[idx + 1 :]
+  nw, nd, num_p, max_opp, recency = get_table_context(obs)
   return extract_afterstate_features(
       h6,
       get_unseen_mask(obs),
       obs['deck_remaining'],
-      *get_next_player_hints(obs),
+      nw,
+      nd,
       discarded_id=cid,
       took_shown=obs.get('last_picked_shown_id') is not None,
+      num_players=num_p,
+      any_opp_shown_picks=max_opp,
+      opp_pick_recency=recency,
   )
 
 
 def _play_league_game(
-    bot0,
-    bot1,
+    seat_bots,
     seed,
     td_replay,
     q_replay,
+    ds_replay,
     pg_rollout,
     az_val_replay,
     az_pol_replay,
     lr,
     active_learners,
 ):
-  """Plays one league training game, filling replay buffers & PPO rollouts."""
+  """Plays one 2-, 3-, or 4-player league training game, filling replay buffers."""
+  bots = list(seat_bots)
+  n_players = len(bots)
   eng = GameEngine(logger=None)
-  eng.join_player('p0', bot0.name, player_type=bot0.player_type)
-  eng.join_player('p1', bot1.name, player_type=bot1.player_type)
+  for idx, b in enumerate(bots):
+    eng.join_player(f'p{idx}', f'{b.name} #{idx}', player_type=b.player_type)
   eng.start_match(seed=seed)
 
-  bots = [bot0, bot1]
   need_afterstates = any(
       b in active_learners and isinstance(b, (TDValueBot, PolicyGradientBot, AlphaZeroLiteBot))
       for b in bots
   )
-  all_afterstates = [[], []]
-  q_transitions = [[], []]
-  pg_steps = [[], []]
-  az_search = [[], []]
+  all_afterstates = [[] for _ in range(n_players)]
+  q_transitions = [[] for _ in range(n_players)]
+  ds_transitions = [[] for _ in range(n_players)]
+  pg_steps = [[] for _ in range(n_players)]
+  az_search = [[] for _ in range(n_players)]
 
   while eng.winner is None:
     p = eng.turn
@@ -195,6 +209,9 @@ def _play_league_game(
       if is_active and isinstance(bot, QLearningBot):
         action, rec = bot.choose_draw(obs, return_record=True)
         q_transitions[p].append(rec)
+      elif is_active and isinstance(bot, DeepSetsBot):
+        action, rec = bot.choose_draw(obs, return_record=True)
+        ds_transitions[p].append(rec)
       elif is_active and isinstance(bot, PolicyGradientBot):
         action, rec = bot.choose_draw(obs, return_record=True)
         pg_steps[p].append(rec)
@@ -213,6 +230,11 @@ def _play_league_game(
         q_transitions[p].append(rec)
         if need_afterstates:
           all_afterstates[p].append(rec['feats'][:AFTERSTATE_DIM])
+      elif is_active and isinstance(bot, DeepSetsBot):
+        action, rec = bot.choose_discard(obs, return_record=True)
+        ds_transitions[p].append(rec)
+        if need_afterstates:
+          all_afterstates[p].append(_afterstate_from_discard(obs, action))
       elif is_active and isinstance(bot, PolicyGradientBot):
         action, rec = bot.choose_discard(obs, return_record=True)
         pg_steps[p].append(rec)
@@ -234,19 +256,29 @@ def _play_league_game(
   for seat, bot in enumerate(bots):
     if bot not in active_learners:
       continue
-    other = 1 - seat
     if eng.winner_idx is None:
-      out_01, rew_pm, opp_01, opp_pm = 0.5, 0.0, 0.5, 0.0
+      out_01, rew_pm = 0.5, 0.0
     elif eng.winner_idx == seat:
-      out_01, rew_pm, opp_01, opp_pm = 1.0, 1.0, 0.0, -1.0
+      out_01, rew_pm = 1.0, 1.0
     else:
-      out_01, rew_pm, opp_01, opp_pm = 0.0, -1.0, 1.0, 1.0
+      out_01, rew_pm = 0.0, -1.0
+
+    # Pick one contrasting opponent seat (winner if we lost, else next seat) to
+    # keep TD / Critic value targets balanced across 2P, 3P, and 4P games.
+    if eng.winner_idx is not None and eng.winner_idx != seat:
+      other = eng.winner_idx
+    else:
+      other = (seat + 1) % n_players
+    opp_01 = 0.5 if eng.winner_idx is None else (1.0 if eng.winner_idx == other else 0.0)
+    opp_pm = 0.0 if eng.winner_idx is None else (1.0 if eng.winner_idx == other else -1.0)
 
     if isinstance(bot, TDValueBot):
       td_replay.extend(bot.build_episode_samples(all_afterstates[seat], out_01))
       td_replay.extend(bot.build_episode_samples(all_afterstates[other], opp_01))
     elif isinstance(bot, QLearningBot):
       q_replay.extend(bot.build_replay_transitions(q_transitions[seat], rew_pm))
+    elif isinstance(bot, DeepSetsBot):
+      ds_replay.extend(bot.build_replay_transitions(ds_transitions[seat], rew_pm))
     elif isinstance(bot, PolicyGradientBot):
       bot.train_critic_only(all_afterstates[other], opp_pm, critic_lr=lr)
       pg_rollout.append((pg_steps[seat], rew_pm))
@@ -421,6 +453,7 @@ def run_league(
       for k in (
           'rl_td_value',
           'rl_q_learning',
+          'rl_deepsets',
           'rl_policy_gradient',
           'rl_alphazero',
       ):
@@ -437,16 +470,19 @@ def run_league(
   if resume:
     td_bot = TDValueBot(model_path=RL_MODEL_PATHS['rl_td_value'], hidden_dim=64, seed=seed + 1)
     q_bot = QLearningBot(model_path=RL_MODEL_PATHS['rl_q_learning'], hidden_dim=64, seed=seed + 2)
+    ds_bot = DeepSetsBot(model_path=RL_MODEL_PATHS['rl_deepsets'], embed_dim=48, head_dim=64, seed=seed + 5)
     pg_bot = PolicyGradientBot(model_path=RL_MODEL_PATHS['rl_policy_gradient'], hidden_dim=64, seed=seed + 3)
     az_bot = AlphaZeroLiteBot(model_path=RL_MODEL_PATHS['rl_alphazero'], hidden_dim=64, draw_sample=2, top_k_discards=2, seed=seed + 4)
   else:
     td_bot = TDValueBot(hidden_dim=64, seed=seed + 1)
     q_bot = QLearningBot(hidden_dim=64, seed=seed + 2)
+    ds_bot = DeepSetsBot(embed_dim=48, head_dim=64, seed=seed + 5)
     pg_bot = PolicyGradientBot(hidden_dim=64, seed=seed + 3)
     az_bot = AlphaZeroLiteBot(hidden_dim=64, draw_sample=2, top_k_discards=2, seed=seed + 4)
 
   td_replay = ReplayBuffer(capacity=50000)
   q_replay = ReplayBuffer(capacity=50000)
+  ds_replay = ReplayBuffer(capacity=50000)
   az_val_replay = ReplayBuffer(capacity=40000)
   az_pol_replay = ReplayBuffer(capacity=40000)
   pg_rollout = []
@@ -465,6 +501,7 @@ def run_league(
   if resume:
     hall_of_fame.append(pg_bot.clone_frozen(f'pg_g{start_gen}'))
     hall_of_fame.append(q_bot.clone_frozen(f'ddqn_g{start_gen}'))
+    hall_of_fame.append(ds_bot.clone_frozen(f'ds_g{start_gen}'))
 
   fixed = {
       'random': create_bot('random'),
@@ -476,6 +513,7 @@ def run_league(
   learners = {
       'rl_td_value': td_bot,
       'rl_q_learning': q_bot,
+      'rl_deepsets': ds_bot,
       'rl_policy_gradient': pg_bot,
       'rl_alphazero': az_bot,
   }
@@ -492,6 +530,7 @@ def run_league(
       'tree_2ply',
       'rl_td_value',
       'rl_q_learning',
+      'rl_deepsets',
       'rl_policy_gradient',
       'rl_alphazero',
   ]
@@ -553,13 +592,13 @@ def run_league(
           )
           promoted.append(f'{k}({elos[k]:.0f})')
 
-      # Snapshot top non-search or search RL bot into Hall of Fame.
+      # Snapshot top fast RL bot into Hall of Fame.
       top_rl = max(
-          ('rl_td_value', 'rl_q_learning', 'rl_policy_gradient'),
+          ('rl_td_value', 'rl_q_learning', 'rl_deepsets', 'rl_policy_gradient'),
           key=lambda k: elos[k],
       )
       hall_of_fame.append(learners[top_rl].clone_frozen(f'{top_rl}_g{gen_idx}'))
-      if len(hall_of_fame) > 5:
+      if len(hall_of_fame) > 6:
         hall_of_fame.pop(0)
 
     # Persist league_history.json live after EVERY batch so /league updates immediately!
@@ -568,9 +607,9 @@ def run_league(
     print(
         f'Gen {gen_idx:2d} ({games_total:6d} games | {entry["elapsed_s"]:6.1f}s) | '
         f'TD:{elos["rl_td_value"]:6.1f} | DDQN:{elos["rl_q_learning"]:6.1f} | '
-        f'PPO:{elos["rl_policy_gradient"]:6.1f} | AZ:{elos["rl_alphazero"]:6.1f} | '
-        f'Heur:{elos["heuristic"]:6.1f} | T1:{elos["tree_1ply"]:6.1f} | '
-        f'T2:{elos["tree_2ply"]:6.1f}'
+        f'DS:{elos["rl_deepsets"]:6.1f} | PPO:{elos["rl_policy_gradient"]:6.1f} | '
+        f'AZ:{elos["rl_alphazero"]:6.1f} | Heur:{elos["heuristic"]:6.1f} | '
+        f'T1:{elos["tree_1ply"]:6.1f} | T2:{elos["tree_2ply"]:6.1f}'
         + (f'  [Promoted: {", ".join(promoted)}]' if promoted else ''),
         flush=True,
     )
@@ -588,6 +627,7 @@ def run_league(
   learner_keys = (
       'rl_td_value',
       'rl_q_learning',
+      'rl_deepsets',
       'rl_policy_gradient',
       'rl_alphazero',
   )
@@ -605,6 +645,8 @@ def run_league(
     td_bot.explore_temp = max(0.03, 0.08 * decay)
     q_bot.epsilon = 0.02
     q_bot.explore_temp = max(0.05, 0.14 * decay)
+    ds_bot.epsilon = 0.02
+    ds_bot.explore_temp = max(0.05, 0.14 * decay)
     # Standard PPO uses temperature=1.0; entropy bonus manages exploration cleanly.
     pg_bot.stochastic = True
     pg_bot.temperature = 1.0
@@ -613,44 +655,59 @@ def run_league(
     az_bot.draw_sample = 2
     az_bot.top_k_discards = 2
 
+    def _pick_opp(gen_num, fast_peer_keys):
+      r = rng.random()
+      if gen_num == 1:
+        if r < 0.45:
+          return eval_pool[rng.choice(fast_peer_keys)]
+        if r < 0.70:
+          return fixed['heuristic']
+        if r < 0.90:
+          return fixed['novice']
+        return fixed['random']
+      if r < 0.35:
+        return eval_pool[rng.choice(fast_peer_keys)]
+      if hall_of_fame and r < 0.55:
+        return rng.choice(hall_of_fame)
+      if r < 0.75:
+        return fixed['heuristic']
+      if r < 0.90:
+        return fixed['tree_1ply']
+      return fixed['novice']
+
     for g in range(1, games_per_gen + 1):
       games_so_far += 1
       lk = learner_keys[(g - 1) % len(learner_keys)]
       fast_peers = [
-          k for k in ('rl_td_value', 'rl_q_learning', 'rl_policy_gradient')
+          k
+          for k in ('rl_td_value', 'rl_q_learning', 'rl_deepsets', 'rl_policy_gradient')
           if k != lk
       ]
 
-      r = rng.random()
-      if gen == 1:
-        if r < 0.45:
-          opp = eval_pool[rng.choice(fast_peers)]
-        elif r < 0.70:
-          opp = fixed['heuristic']
-        elif r < 0.90:
-          opp = fixed['novice']
-        else:
-          opp = fixed['random']
+      # Mixed multiplayer curriculum: 75% 2P, 15% 3P, 10% 4P so all RL bots
+      # learn true multi-opponent table dynamics alongside razor-sharp 2P play!
+      mp_roll = rng.random()
+      if mp_roll < 0.75:
+        opp = _pick_opp(gen, fast_peers)
+        seat_bots = [eval_pool[lk], opp] if (g % 2 == 0) else [opp, eval_pool[lk]]
+      elif mp_roll < 0.90:
+        seat_bots = [eval_pool[lk], _pick_opp(gen, fast_peers), _pick_opp(gen, fast_peers)]
+        rng.shuffle(seat_bots)
       else:
-        # Gen 2+: Keep 10% Novice anchor games so value/Q nets NEVER flatten!
-        if r < 0.35:
-          opp = eval_pool[rng.choice(fast_peers)]
-        elif hall_of_fame and r < 0.55:
-          opp = rng.choice(hall_of_fame)
-        elif r < 0.75:
-          opp = fixed['heuristic']
-        elif r < 0.90:
-          opp = fixed['tree_1ply']
-        else:
-          opp = fixed['novice']
+        seat_bots = [
+            eval_pool[lk],
+            _pick_opp(gen, fast_peers),
+            _pick_opp(gen, fast_peers),
+            _pick_opp(gen, fast_peers),
+        ]
+        rng.shuffle(seat_bots)
 
-      b0, b1 = (eval_pool[lk], opp) if (g % 2 == 0) else (opp, eval_pool[lk])
       _play_league_game(
-          b0,
-          b1,
+          seat_bots,
           seed=seed * 100000 + games_so_far,
           td_replay=td_replay,
           q_replay=q_replay,
+          ds_replay=ds_replay,
           pg_rollout=pg_rollout,
           az_val_replay=az_val_replay,
           az_pol_replay=az_pol_replay,
@@ -669,11 +726,13 @@ def run_league(
         pg_rollout.clear()
 
       # 2. Balanced 1:1 replay updates ONLY for bots that played this game (no overfitting!)
-      played_bots = (b0, b1)
+      played_bots = tuple(seat_bots)
       if td_bot in played_bots and len(td_replay) >= 64:
         td_bot.train_batch(td_replay.sample(64, rng), lr=lr)
       if q_bot in played_bots and len(q_replay) >= 64:
         q_bot.train_batch(q_replay.sample(64, rng), lr=lr)
+      if ds_bot in played_bots and len(ds_replay) >= 64:
+        ds_bot.train_batch(ds_replay.sample(64, rng), lr=lr)
       if az_bot in played_bots:
         if len(az_val_replay) >= 64:
           az_bot.value_bot.train_batch(az_val_replay.sample(64, rng), lr=lr)
