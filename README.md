@@ -6,7 +6,7 @@ A mobile-first multiplayer family card game — and a hands-on learning project 
 
 ## What Is This?
 
-1. **A Fun Family Card Game:** Play 2–4 player **Two-Sets-of-3** on phones, tablets, or laptops — with **Phone a Friend** bot coaching, **WhatsApp-style zero-server-storage chat**, **automatic post-game Skill vs. Luck replays**, and **Turn-by-Turn Play Quality %**.
+1. **A Fun Family Card Game:** Play 2–4 player **Two-Sets-of-3** on phones, tablets, or laptops — with **Phone a Friend** bot coaching, **WhatsApp-style zero-server-storage chat**, **automatic post-game Skill vs. Luck replays**, **Turn-by-Turn Play Quality %**, **Buried Discard Pile inspection**, and **Rank/Suit hand sorting**.
 2. **A Teaching Journey for Students:**
    - **[How to Build Web Apps (Flask + JavaScript Guide)](docs/WEB_APP_GUIDE.md)** — Learn how Flask routes, `div id="..."` DOM updates (switching tap-to-reorder vs. tap-to-discard on your turn), cookies, and Playwright E2E tests work.
    - **[How the Bots Think (Non-ML, PyTorch RL Theory, & Ensembles)](docs/BOTS.md)** — Written in inverted-pyramid style covering Random/Heuristic/Expectimax bots, 6 PyTorch RL algorithms (TD($\lambda$), Double DQN, PPO, X-Ray GRPO, Distillation, AlphaZero-Lite), and Ensemble bots.
@@ -49,6 +49,11 @@ python3 app.py
 ```
 *(Press `Ctrl+C` in this terminal window to stop the server.)*
 
+To bind strictly to a specific Ethernet/LAN IP (e.g., when a Mac is connected to both LAN and Wi-Fi):
+```bash
+GOFISH_HOST="$(ipconfig getifaddr en0)" python3 app.py
+```
+
 ### 3. Enter Your Family Room & Play!
 1. Open `http://localhost:7171` on your laptop — or `http://<YOUR-LOCAL-IP>:7171` (e.g., `http://192.168.1.42:7171`) on each family member's phone.
    - *Find local IP:* **macOS** `ipconfig getifaddr en0` · **Windows** `ipconfig` · **Linux** `hostname -I`.
@@ -59,9 +64,24 @@ python3 app.py
    - **Family:** Each person enters their name and taps **Join Game**, then hit **Start Game**.
    - **Mid-game visitors** automatically enter **Observer Mode** (without seeing anyone's cards), and tapping **Stop** returns everyone to the Family Home.
 4. **Learn as You Play:**
-   - **📞 Phone a Friend:** Available on your turn to ask any bot coach for its recommended draw or ranked discard options.
-   - **Post-Game Skill & Play Quality %:** Automatically replays the exact deck across RL bots and scores your turn-by-turn **Play Quality %** and **Incremental Win Prob**, saved in your **Last 5 Games** drawer.
-   - **🧪 `/league` Lab:** Visit `http://localhost:7171/league` to inspect the Strategy Advantage Leaderboard, Ask-a-Bot sandbox, and RL Training Progression.
+   - **📞 Phone a Friend:** Available on your turn to ask any bot coach for its recommended draw or ranked discard options (coached games are tagged `📞 Coached` in the post-game summary).
+   - **Hand Tools & Table Memory:** Tap **Sort Rank** / **Sort Suit** to organize your cards, watch valid 3-card sets auto-highlight in green, toggle **2-tap discard** for extra safety, or expand the **Buried Discard Pile** to check dead cards.
+   - **Post-Game Skill, Play Quality %, & Turn-by-Turn Replay:** Automatically replays the exact deck across RL bots, grades your turn-by-turn **Play Quality %** and **Incremental Win Prob**, and saves a collapsible **Turn-by-Turn Replay** in your **Last 5 Games** drawer.
+   - **🧪 `/league` Lab:** Visit `http://localhost:7171/league` to inspect the 5,000-game Strategy Advantage Leaderboard (100K-trained RL models), Ask-a-Bot sandbox, and RL Training Progression.
+
+---
+
+## Configuration (Optional Environment Variables)
+
+| Variable | Default | Purpose |
+| :--- | :--- | :--- |
+| `GOFISH_HOST` | `0.0.0.0` (`127.0.0.1` in debug) | Bind address (e.g., your Ethernet/LAN IP) |
+| `GOFISH_PORT` | `7171` | HTTP port |
+| `GOFISH_DATA_DIR` | `data` | Directory for `.flask_secret`, `.server_pepper`, and encrypted `families/` |
+| `GOFISH_SECRET_KEY` | Auto-generated file | Flask session cookie signing secret |
+| `GOFISH_SERVER_PEPPER` | Auto-generated file | HMAC pepper for opaque room IDs |
+| `GOFISH_SECURE_COOKIES` | `0` | Set to `1` when serving behind HTTPS |
+| `FLASK_DEBUG` | `0` | Set to `1` for local Flask debug mode |
 
 ---
 
@@ -87,7 +107,25 @@ gofish/
 ├── ml/                     # PyTorch RL bots (TD, Double DQN, PPO, X-Ray GRPO, Distill, AlphaZero, Ensembles)
 ├── models/                 # Pre-trained PyTorch checkpoints (models/*.pt)
 ├── scripts/                # Headless evaluation, RL training, & league benchmarks
-└── tests/                  # 46 unit, Flask API, & Playwright browser E2E tests
+└── tests/                  # 50 unit, Flask API, & Playwright browser E2E tests
+```
+
+---
+
+## Training & Benchmarking Bots
+
+```bash
+# Head-to-head paired duplicate-deal match between any two bots
+python3 -m scripts.evaluate --bot-a rl_ensemble_soft --bot-b tree_2ply --games 60
+
+# Train TD Value, Double DQN, PPO, & AlphaZero-Lite (e.g., 100,000 games)
+python3 -m scripts.league --generations 10 --games-per-gen 10000
+
+# Train X-Ray GRPO (duplicate deals) & Rollout Teacher Distillation
+python3 -m scripts.train_variance_reduced --grpo-batches 10 --games-per-batch 10000
+
+# Recompute the official 5,000-game Strategy Advantage Leaderboard for /league
+python3 -m scripts.benchmark_advantage --pairs-per-opp 1250
 ```
 
 ---
