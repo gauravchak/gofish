@@ -13,7 +13,7 @@ When you open `http://localhost:7171` on your phone or laptop:
 3. **Flask builds a personalized JSON snapshot** using `engine.get_ui_state(device_id)`:
    - It sends **your** 6 cards (`hand`), the top `shown` card, `turn`, `phase` (`"DRAW"` or `"DISCARD"`), and the family `leaderboard`.
    - It **never** sends other players' hidden cards or the hidden deck order — even if someone inspects network traffic in DevTools, they cannot cheat.
-4. **When you tap a card or button**, JavaScript sends a `POST` request (`/draw`, `/discard`, `/reorder`, `/join`, `/api/phone_a_friend`), Flask updates the `GameEngine` under a thread lock, and JavaScript immediately calls `refresh()` to redraw.
+4. **When you tap a card or button**, JavaScript sends a `POST` request (`/draw`, `/discard`, `/reorder`, `/sort_hand`, `/join`, `/leave_lobby`, `/api/phone_a_friend`), Flask updates the `GameEngine` under a thread lock, and JavaScript immediately calls `refresh()` to redraw.
 
 ---
 
@@ -59,6 +59,8 @@ const canDiscard = Boolean(
 ### Other Key `id`s That Drive the UI
 - **`#gateBox` vs. `#lobbyBox` vs. `#gameArea`:** One page contains all three screens. `showGate()`, `hideGate()`, and `refresh()` toggle `style.display = 'block'` or `'none'` so switching between the passphrase screen, Family Home lobby, and live card table feels instant with zero page reloads.
 - **`#phoneFriendBox`:** Hidden (`display: none`) unless `isMyTurn` is true, and `#coachAdviceBox` automatically clears whenever `game_id`, `turn`, or `phase` changes.
+- **`#deadCardsBox`:** A collapsible drawer showing buried cards from `data.discard_pile` (so humans have the same legal discard-pile memory as bots).
+- **Card CSS States (`.card-new`, `.card-in-set`, `.card-locked`, `.pile-active`):** `get_ui_state()` sends `last_drawn_idx`, `complete_set_indices`, and `forbidden_discard_idx` so JavaScript can visually highlight newly drawn cards, formed 3-card sets, and active draw piles using pure CSS classes.
 - **`#tabGameBtn` / `#tabChatBtn` & `#turnTabDot`:** On mobile, tapping **Chat** slides `#chatPane` into view without leaving the page. If it becomes your turn while you are chatting, `#turnTabDot` and `#chatTurnBanner` appear and trigger Web Audio + `navigator.vibrate`.
 
 ---
@@ -94,3 +96,11 @@ Whenever nothing changed between polls, JavaScript skips rebuilding `#hand`, kee
 
 - **Python `unittest` + Flask `test_client()`** ([`tests/test_family.py`](../tests/test_family.py)): Fast in-memory tests for rules, encryption, rate limits, and API routes.
 - **Playwright Browser E2E** ([`tests/test_e2e_playwright.py`](../tests/test_e2e_playwright.py)): Launches real headless Chromium contexts (`390×844` mobile viewports) with independent cookie jars so one test can verify Alice, Bob, an Observer, and a second isolated Family interacting in real time.
+
+---
+
+## Student Challenges
+
+1. **Add a Keyboard Shortcut:** In [`templates/index.html`](../templates/index.html), add a `keydown` listener so desktop players can press `1`–`7` to discard/reorder cards or `H` / `S` to draw from Hidden or Shown.
+2. **Add a Win-Streak Counter:** Track each player's current win streak in [`game/family.py`](../game/family.py) and display a `🔥 3` badge next to their name on the Skill Leaderboard.
+3. **Replace Polling with SSE:** Try adding a `/stream` Server-Sent Events endpoint in [`app.py`](../app.py) so browsers receive updates immediately when any player acts instead of polling `/state` every 750ms.
