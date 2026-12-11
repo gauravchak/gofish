@@ -712,6 +712,17 @@ class TestFamilyStoreAndElo(unittest.TestCase):
         )
         state = c1.get('/state').get_json()
         self.assertEqual(state['coached_turns'], [1, 0])
+
+        # Verify /league serves a single official leaderboard (no instant matchup UI/route).
+        league_resp = c1.get('/league')
+        self.assertEqual(league_resp.status_code, 200)
+        html = league_resp.get_data(as_text=True)
+        self.assertIn('Official Bot Leaderboard', html)
+        self.assertNotIn('Instant Bot-vs-Bot Matchup', html)
+        self.assertEqual(c1.post('/api/arena_match', json={}).status_code, 404)
+        ld = c1.get('/league_data').get_json()
+        self.assertIn('advantage_leaderboard', ld)
+        self.assertIn('bot_options', ld)
       finally:
         web_app.room_manager = orig_rm
 

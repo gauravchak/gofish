@@ -24,7 +24,6 @@ from game.crypto_store import (
     validate_passphrase,
 )
 from game.rules import card_label, id_to_card, sort_cards
-from scripts.evaluate import compute_luck_adjusted_stats, play_match
 
 app = Flask(__name__)
 
@@ -559,68 +558,6 @@ def league_data():
       payload['advantage_leaderboard'] = json.load(f)
   payload['bot_options'] = [o for o in BOT_OPTIONS if o['key'] != 'auto']
   return jsonify(payload)
-
-
-@app.route('/api/arena_match', methods=['POST'])
-def api_arena_match():
-  """Runs a fast headless Bot-vs-Bot matchup directly from the /league Lab UI."""
-  body = get_json_body()
-  key_a = body.get('bot_a', 'rl_alphazero')
-  key_b = body.get('bot_b', 'heuristic')
-  try:
-    games = int(body.get('games', 16))
-  except (TypeError, ValueError):
-    games = 16
-  max_games = 12 if ('tree_2ply' in (key_a, key_b)) else 40
-  games = max(2, min(games, max_games))
-  games -= games % 2
-
-  try:
-    bot_a = create_bot(key_a)
-    bot_b = create_bot(key_b)
-  except (ValueError, RuntimeError) as err:
-    return jsonify({'ok': False, 'error': str(err)})
-
-  wins_a = wins_b = draws = 0
-  total_turns = 0
-  a_ms, b_ms = [], []
-  pair_outcomes = []
-  first_w = None
-  base_seed = random.randint(1, 100000)
-
-  for i in range(games):
-    swap = (i % 2 == 1)
-    res = play_match(
-        bot_a, bot_b, seed=base_seed + (i // 2), logger=None, swap_seats=swap
-    )
-    if res['winner'] == 'A':
-      wins_a += 1
-    elif res['winner'] == 'B':
-      wins_b += 1
-    else:
-      draws += 1
-    if not swap:
-      first_w = res['winner']
-    else:
-      pair_outcomes.append((first_w, res['winner']))
-    total_turns += res['turns']
-    a_ms.extend(res['a_ms'])
-    b_ms.extend(res['b_ms'])
-
-  skill = compute_luck_adjusted_stats(pair_outcomes)
-  return jsonify({
-      'ok': True,
-      'bot_a_name': bot_a.name,
-      'bot_b_name': bot_b.name,
-      'games': games,
-      'wins_a': wins_a,
-      'wins_b': wins_b,
-      'draws': draws,
-      'avg_turns': round(total_turns / games, 1),
-      'avg_a_ms': round(sum(a_ms) / max(len(a_ms), 1), 2),
-      'avg_b_ms': round(sum(b_ms) / max(len(b_ms), 1), 2),
-      'skill': skill,
-  })
 
 
 @app.route('/api/random_puzzle')
