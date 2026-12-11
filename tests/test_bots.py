@@ -78,6 +78,11 @@ class TestBotsBehavior(unittest.TestCase):
     self.assertEqual(choose_bot_for_elo(1050), 'heuristic')
     self.assertEqual(choose_bot_for_elo(1100), 'tree_1ply')
     self.assertEqual(choose_bot_for_elo(1150), 'tree_2ply')
+    from bots import HAS_TORCH
+    self.assertEqual(
+        choose_bot_for_elo(1200),
+        'rl_ensemble_soft' if HAS_TORCH else 'tree_2ply',
+    )
 
   def test_all_bots_take_immediate_winning_shown_card_and_win(self):
     for key in ('novice', 'heuristic', 'tree_1ply', 'tree_2ply'):

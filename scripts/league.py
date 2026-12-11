@@ -424,7 +424,11 @@ def run_league(
           'rl_policy_gradient',
           'rl_alphazero',
       ):
-        prev_vals = [h['elos'][k] for h in history if k in h.get('elos', {})]
+        prev_vals = [
+            h['elos'][k]
+            for h in history
+            if h.get('generation', 0) > 0 and k in h.get('elos', {})
+        ]
         if prev_vals:
           best_elo[k] = max(prev_vals)
 

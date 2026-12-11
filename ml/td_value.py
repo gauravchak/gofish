@@ -174,23 +174,58 @@ class TDValueBot(BotPolicy):
     relevant_ids = [cid for cid in unseen_ids if relevant_mask & (1 << cid)]
     brick_count = len(unseen_ids) - len(relevant_ids)
 
-    sampled_rel = _evenly_spaced(relevant_ids, 6)
-    rel_total = 0.0
-    for draw_id in sampled_rel:
-      next_mask = unseen_mask ^ (1 << draw_id)
-      val = self._best_afterstate_value(
-          hand6 + [draw_id],
-          next_mask,
-          max(deck_rem - 1, 0),
-          next_wanted,
-          next_discarded,
-          took_shown=False,
-      )
-      rel_total += val if val > base_val else base_val
+    # Check ALL relevant unseen cards for exact 1-turn wins before sampling non-wins!
+    win_draws = 0
+    non_win_rel = []
+    for draw_id in relevant_ids:
+      hand7 = hand6 + [draw_id]
+      won = False
+      for i in range(7):
+        if is_winning_hand_ids(hand7[:i] + hand7[i + 1 :]):
+          won = True
+          break
+      if won:
+        win_draws += 1
+      else:
+        non_win_rel.append(draw_id)
 
-    avg_rel = (rel_total / len(sampled_rel)) if sampled_rel else base_val
+    sampled_rel = _evenly_spaced(non_win_rel, 8)
+    rel_total = 0.0
+    if sampled_rel:
+      batch_feats = []
+      counts = []
+      next_deck = max(deck_rem - 1, 0)
+      for draw_id in sampled_rel:
+        next_mask = unseen_mask ^ (1 << draw_id)
+        hand7 = hand6 + [draw_id]
+        for i in range(7):
+          h6 = hand7[:i] + hand7[i + 1 :]
+          batch_feats.append(
+              extract_afterstate_features(
+                  h6,
+                  next_mask,
+                  next_deck,
+                  next_wanted,
+                  next_discarded,
+                  discarded_id=hand7[i],
+                  took_shown=False,
+              )
+          )
+        counts.append(7)
+      preds = self.net.predict_batch(batch_feats)
+      offset = 0
+      for c in counts:
+        val = max(preds[offset : offset + c])
+        rel_total += val if val > base_val else base_val
+        offset += c
+      avg_non_win = rel_total / len(sampled_rel)
+    else:
+      avg_non_win = base_val
+
     val_hidden = (
-        brick_count * base_val + len(relevant_ids) * avg_rel
+        brick_count * base_val
+        + win_draws * 1.0
+        + len(non_win_rel) * avg_non_win
     ) / len(unseen_ids)
     return float(val_shown), float(val_hidden)
 

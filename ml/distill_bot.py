@@ -89,7 +89,8 @@ def evaluate_state_with_rollouts(
       eng.deck = [id_to_card(c) for c in deck_ids]
       eng.turn = 0
       eng.phase = phase
-      eng.last_picked_shown_id = obs.get('last_picked_shown_id')
+      lps_id = obs.get('last_picked_shown_id')
+      eng.last_picked_shown = id_to_card(lps_id) if lps_id is not None else None
       eng.public_history = list(obs.get('public_history', []))
 
       if phase == 'DRAW':

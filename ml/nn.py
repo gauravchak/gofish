@@ -66,10 +66,19 @@ class CardMLP(nn.Module):
 
 
 def save_checkpoint(path, payload):
-  """Saves a PyTorch checkpoint safely (tensors + plain Python config/metadata)."""
+  """Saves a PyTorch checkpoint safely and atomically (tensors + plain metadata)."""
   parent = os.path.dirname(os.path.abspath(path))
   os.makedirs(parent, exist_ok=True)
-  torch.save(payload, path)
+  tmp_path = f'{path}.{os.getpid()}.tmp'
+  try:
+    torch.save(payload, tmp_path)
+    os.replace(tmp_path, path)
+  finally:
+    if os.path.exists(tmp_path):
+      try:
+        os.remove(tmp_path)
+      except OSError:
+        pass
 
 
 def load_checkpoint(path):

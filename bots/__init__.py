@@ -88,12 +88,14 @@ BOT_STARTING_ELO = {
 }
 
 # Elo thresholds for Auto-Match: brand-new players (1000 Elo) start with a warm-up
-# game against Random Bot (1 win -> ~1008 Elo graduates to Beginner Bot!).
+# game against Random Bot (1 win -> ~1008 Elo graduates to Beginner Bot!), and
+# top human players (1185+) graduate into PyTorch RL Ensemble play when installed.
 AUTO_MATCH_TIERS = (
     (1007.0, 'random'),
     (1035.0, 'novice'),
     (1085.0, 'heuristic'),
     (1140.0, 'tree_1ply'),
+    (1185.0, 'tree_2ply'),
 )
 
 
@@ -103,7 +105,7 @@ def choose_bot_for_elo(elo):
   for ceiling, bot_key in AUTO_MATCH_TIERS:
     if rating < ceiling:
       return bot_key
-  return 'tree_2ply'
+  return 'rl_ensemble_soft' if HAS_TORCH else 'tree_2ply'
 
 
 def create_bot(bot_key):

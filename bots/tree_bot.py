@@ -100,15 +100,19 @@ def _expected_two_turn_value(
   # Exact 1-turn lookahead over every unseen card (never misses a 1-card win!)
   one_turn_val = _expected_one_turn_value(hand6, unseen_ids, unseen_mask)
 
-  # 2nd-level lookahead: sample unseen draws for turn 1, pick the best discard,
-  # and evaluate the exact 1-turn lookahead from that new hand.
-  sampled_draws = _evenly_spaced_sample(unseen_ids, branch_sample)
-  second_turn_total = 0.0
-  for draw1_id in sampled_draws:
+  # 2nd-level lookahead: separate bricks & exact 1-turn wins before sampling
+  # relevant draws so 2-ply search never misses an immediate winning draw!
+  relevant_mask = 0
+  for cid in hand6:
+    relevant_mask |= SINGLE_PARTNER_MASKS[cid]
+  relevant_ids = [cid for cid in unseen_ids if relevant_mask & (1 << cid)]
+  brick_count = len(unseen_ids) - len(relevant_ids)
+
+  win_draws = 0
+  non_win_rel = []
+  for draw1_id in relevant_ids:
     next_unseen_mask = unseen_mask ^ (1 << draw1_id)
     hand7 = hand6 + [draw1_id]
-
-    # Pick the best resulting 6-card hand after draw1.
     best_imm = -1e9
     best_h6 = None
     for i in range(7):
@@ -117,17 +121,28 @@ def _expected_two_turn_value(
       if sc > best_imm:
         best_imm = sc
         best_h6 = h6_next
-
     if best_imm >= WIN_SCORE:
-      second_turn_total += WIN_SCORE
-      continue
+      win_draws += 1
+    else:
+      non_win_rel.append((draw1_id, best_h6, next_unseen_mask))
 
-    next_unseen_ids = [cid for cid in unseen_ids if cid != draw1_id]
-    second_turn_total += _expected_one_turn_value(
-        best_h6, next_unseen_ids, next_unseen_mask
-    )
+  sampled_rel = _evenly_spaced_sample(non_win_rel, branch_sample)
+  if sampled_rel:
+    rel_total = 0.0
+    for draw1_id, best_h6, next_unseen_mask in sampled_rel:
+      next_unseen_ids = [cid for cid in unseen_ids if cid != draw1_id]
+      rel_total += _expected_one_turn_value(
+          best_h6, next_unseen_ids, next_unseen_mask
+      )
+    avg_non_win = rel_total / len(sampled_rel)
+  else:
+    avg_non_win = one_turn_val
 
-  two_turn_val = second_turn_total / len(sampled_draws)
+  two_turn_val = (
+      brick_count * one_turn_val
+      + win_draws * WIN_SCORE
+      + len(non_win_rel) * avg_non_win
+  ) / len(unseen_ids)
   return one_turn_val + gamma * two_turn_val
 
 
@@ -182,18 +197,44 @@ class TreeBot(BotPolicy):
       val_shown = _best_discard_one_ply(
           hand_with_shown, unseen_ids, unseen_mask, forbidden_id=shown_id
       )
-      sampled_hidden = _evenly_spaced_sample(unseen_ids, 8)
-      if sampled_hidden:
-        hidden_total = 0.0
-        for draw_id in sampled_hidden:
+      if unseen_ids:
+        base_one_ply = _expected_one_turn_value(hand6, unseen_ids, unseen_mask)
+        relevant_mask = 0
+        for cid in hand6:
+          relevant_mask |= SINGLE_PARTNER_MASKS[cid]
+        relevant_ids = [cid for cid in unseen_ids if relevant_mask & (1 << cid)]
+        brick_count = len(unseen_ids) - len(relevant_ids)
+
+        win_draws = 0
+        non_win_rel = []
+        for draw_id in relevant_ids:
           next_mask = unseen_mask ^ (1 << draw_id)
-          next_ids = [cid for cid in unseen_ids if cid != draw_id]
-          hidden_total += _best_discard_one_ply(
-              hand6 + [draw_id],
-              next_ids,
-              next_mask,
-          )
-        val_hidden = hidden_total / len(sampled_hidden)
+          if best_discard_score(hand6 + [draw_id], next_mask) >= WIN_SCORE:
+            win_draws += 1
+          else:
+            non_win_rel.append(draw_id)
+
+        sampled_hidden = _evenly_spaced_sample(non_win_rel, 8)
+        if sampled_hidden:
+          hidden_total = 0.0
+          for draw_id in sampled_hidden:
+            next_mask = unseen_mask ^ (1 << draw_id)
+            next_ids = [cid for cid in unseen_ids if cid != draw_id]
+            val = _best_discard_one_ply(
+                hand6 + [draw_id],
+                next_ids,
+                next_mask,
+            )
+            hidden_total += val if val > base_one_ply else base_one_ply
+          avg_non_win = hidden_total / len(sampled_hidden)
+        else:
+          avg_non_win = base_one_ply
+
+        val_hidden = (
+            brick_count * base_one_ply
+            + win_draws * WIN_SCORE
+            + len(non_win_rel) * avg_non_win
+        ) / len(unseen_ids)
       else:
         val_hidden = -1e9
 

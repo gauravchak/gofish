@@ -40,9 +40,27 @@ def _member_probs(bot, obs, legal, all_feats, after_feats=None):
 
   if pt == 'bot:rl_td_value':
     if phase == 'DRAW':
-      act = bot.choose_draw(obs)
-      return [0.85 if a == act else 0.15 for a in legal]
+      val_shown, val_hidden = bot.score_draw_options(obs, compute_hidden_on_win=True)
+      scores = [val_shown if a == 'S' else val_hidden for a in legal]
+      return torch.softmax(
+          torch.tensor(scores, dtype=torch.float32) / 0.06, dim=-1
+      ).tolist()
     vals = bot.net.predict_batch(after_feats)
+    return torch.softmax(
+        torch.tensor(vals, dtype=torch.float32) / 0.06, dim=-1
+    ).tolist()
+
+  if pt == 'bot:rl_alphazero':
+    if phase == 'DRAW':
+      val_shown, val_hidden = bot.value_bot.score_draw_options(
+          obs, compute_hidden_on_win=True
+      )
+      scores = [val_shown if a == 'S' else val_hidden for a in legal]
+      return torch.softmax(
+          torch.tensor(scores, dtype=torch.float32) / 0.06, dim=-1
+      ).tolist()
+    scored = bot.score_discard_options(obs)
+    vals = [s for _, s in scored]
     return torch.softmax(
         torch.tensor(vals, dtype=torch.float32) / 0.06, dim=-1
     ).tolist()
@@ -83,8 +101,9 @@ class EnsembleBot(BotPolicy):
       chosen_idx = max(range(n), key=lambda i: avg_probs[i])
     else:
       max_c = max(counts.values())
-      # Deterministic tie-break: earliest member's vote among tied modes.
-      chosen_idx = next(v for v in votes if counts[v] == max_c)
+      # Break vote ties by highest soft consensus probability across members.
+      tied = [idx for idx, c in counts.items() if c == max_c]
+      chosen_idx = max(tied, key=lambda i: avg_probs[i])
     return chosen_idx, avg_probs, counts
 
   def choose_draw(self, obs):

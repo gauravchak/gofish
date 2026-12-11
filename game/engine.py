@@ -6,15 +6,18 @@ single unified observation/action interface with strict pre-action logging.
 
 import copy
 from datetime import datetime, timezone
+from itertools import combinations
 import random
 import uuid
 
 from game.logger import SCHEMA_VERSION
 from game.rules import (
+    SUIT_TO_IDX,
     card_label,
     card_to_id,
     create_deck,
     find_winning_sets,
+    is_valid_set,
     sort_cards,
 )
 
@@ -54,11 +57,14 @@ class GameEngine:
     self.initial_deck = []
     self.initial_shown = []
     self.turn = 0
+    self.starter_idx = 0
+    self.has_started_once = False
     self.turn_number = 0
     self.step_count = 0
     self.phase = 'DRAW'
     self.last_picked_shown = None
     self.last_drawn_card = None
+    self.coached_turns = []
     self.winner = None
     self.winner_idx = None
     self.winning_hand = []
@@ -134,7 +140,7 @@ class GameEngine:
     self.log = f"{removed['name']} left the lobby."
     return {'ok': True}
 
-  def start_match(self, seed=None):
+  def start_match(self, seed=None, starter_idx=0):
     """Deals cards to everyone currently in the lobby and locks the roster."""
     if self.started or len(self.players) < self.min_players:
       return False
@@ -156,12 +162,15 @@ class GameEngine:
     self.initial_hands = copy.deepcopy(self.hands)
     self.initial_deck = copy.deepcopy(self.deck)
     self.initial_shown = copy.deepcopy(self.shown)
-    self.turn = 0
+    self.starter_idx = int(starter_idx) % self.num_players
+    self.has_started_once = True
+    self.turn = self.starter_idx
     self.turn_number = 0
     self.step_count = 0
     self.phase = 'DRAW'
     self.last_picked_shown = None
     self.last_drawn_card = None
+    self.coached_turns = [0] * self.num_players
     self.winner = None
     self.winner_idx = None
     self.winning_hand = []
@@ -173,16 +182,21 @@ class GameEngine:
     self.recent_moves = []
     self.log = (
         f'Game started with {self.num_players} players! '
-        f'{self.player_name(0)} goes first.'
+        f'{self.player_name(self.turn)} goes first.'
     )
     return True
 
   def rematch(self, seed=None):
-    """Starts a fresh deal keeping the exact same player roster."""
+    """Starts a fresh deal keeping the exact same player roster, rotating starter."""
     if len(self.players) < self.min_players:
       return False
+    next_starter = (
+        (self.starter_idx + 1) % len(self.players)
+        if self.has_started_once
+        else 0
+    )
     self.started = False
-    return self.start_match(seed=seed)
+    return self.start_match(seed=seed, starter_idx=next_starter)
 
   def legal_draw_actions(self):
     """Returns valid draw sources ('T', 'S') in the current state."""
@@ -266,6 +280,20 @@ class GameEngine:
       return False
     card = self.hands[player_idx].pop(idx)
     self.hands[player_idx].insert(0, card)
+    return True
+
+  def sort_hand(self, player_idx, mode='rank'):
+    """Sorts a player's UI hand by 'rank' or 'suit' (does not affect canonical obs)."""
+    if (
+        not self.started
+        or player_idx is None
+        or not (0 <= player_idx < len(self.hands))
+    ):
+      return False
+    if mode == 'suit':
+      self.hands[player_idx].sort(key=lambda c: (SUIT_TO_IDX[c[1]], c[0]))
+    else:
+      self.hands[player_idx].sort(key=lambda c: (c[0], SUIT_TO_IDX[c[1]]))
     return True
 
   def draw(self, player_idx, source):
@@ -399,12 +427,13 @@ class GameEngine:
     self.recent_moves = (self.recent_moves + [move_text])[-6:]
 
     win_sets = find_winning_sets(self.hands[player_idx])
+    saved_suffix = ' (Trajectory saved)' if self.logger is not None else ''
     if win_sets is not None:
       self.winner = self.player_name(player_idx)
       self.winner_idx = player_idx
       self.winning_sets = [win_sets[0], win_sets[1]]
       self.winning_hand = win_sets[0] + win_sets[1]
-      self.log = f'🎉 {self.winner} WINS! (Trajectory saved)'
+      self.log = f'🎉 {self.winner} WINS!{saved_suffix}'
       self._finalize_trajectory(
           winner_idx=player_idx, winner_type=self.player_type(player_idx)
       )
@@ -412,7 +441,7 @@ class GameEngine:
       self.winner = 'Draw'
       self.winner_idx = None
       reason = 'Deck empty' if len(self.deck) == 0 else 'Turn limit reached'
-      self.log = f'{reason} — Draw game! (Trajectory saved)'
+      self.log = f'{reason} — Draw game!{saved_suffix}'
       self._finalize_trajectory(winner_idx=None, winner_type=None)
     else:
       self.turn = (self.turn + 1) % self.num_players
@@ -450,11 +479,14 @@ class GameEngine:
     cloned.deck = copy.deepcopy(self.deck)
     cloned.shown = copy.deepcopy(self.shown)
     cloned.turn = self.turn
+    cloned.starter_idx = self.starter_idx
+    cloned.has_started_once = self.has_started_once
     cloned.turn_number = self.turn_number
     cloned.step_count = self.step_count
     cloned.phase = self.phase
     cloned.last_picked_shown = copy.deepcopy(self.last_picked_shown)
     cloned.last_drawn_card = copy.deepcopy(self.last_drawn_card)
+    cloned.coached_turns = list(self.coached_turns)
     cloned.winner = self.winner
     cloned.winner_idx = self.winner_idx
     cloned.winning_hand = copy.deepcopy(self.winning_hand)
@@ -487,6 +519,22 @@ class GameEngine:
         if card_to_id(card) == forbidden_id:
           forbidden_discard_idx = idx
           break
+
+    last_drawn_idx = None
+    if is_my_discard and self.last_drawn_card is not None:
+      drawn_id = card_to_id(self.last_drawn_card)
+      for idx, card in enumerate(hand):
+        if card_to_id(card) == drawn_id:
+          last_drawn_idx = idx
+          break
+
+    complete_set_indices = []
+    if len(hand) >= 3:
+      in_set = set()
+      for combo in combinations(range(len(hand)), 3):
+        if is_valid_set([hand[i] for i in combo]):
+          in_set.update(combo)
+      complete_set_indices = sorted(in_set)
 
     elo_updates = []
     if self.winner is not None and self.family_store is not None:
@@ -538,8 +586,12 @@ class GameEngine:
         'my_ip': client_id,
         'hand': [card_label(c) for c in hand],
         'forbidden_discard_idx': forbidden_discard_idx,
+        'last_drawn_idx': last_drawn_idx,
+        'complete_set_indices': complete_set_indices,
         'shown': card_label(self.shown[-1]) if self.shown else 'Empty',
+        'discard_pile': [card_label(c) for c in self.shown],
         'deck_count': len(self.deck),
+        'coached_turns': list(self.coached_turns) if self.started else [],
         'turn': self.turn,
         'turn_name': self.player_name(self.turn) if self.started else '',
         'phase': self.phase,

@@ -19,7 +19,8 @@
     .legend-off { opacity: 0.35; text-decoration: line-through; }
     .dot { width: 11px; height: 11px; border-radius: 50%; display: inline-block; }
     .tooltip { min-height: 22px; font-size: 13px; color: #ffd166; margin: 6px 0; }
-    table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 13px; }
+    .table-scroll { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+    table { width: 100%; min-width: 560px; border-collapse: collapse; margin-top: 10px; font-size: 13px; }
     th, td { padding: 6px 8px; border-bottom: 1px solid rgba(255,255,255,0.14); text-align: right; }
     th:first-child, td:first-child { text-align: left; }
     th { color: #a8dadc; }
@@ -101,7 +102,7 @@
 
   <!-- 3. INTERACTIVE GENERATIONAL ELO PROGRESSION CHART -->
   <div class="box">
-    <h3 style="margin-top: 0;">📈 Training Progression — Per-Batch Elo (40,000 Games)</h3>
+    <h3 id="leagueChartTitle" style="margin-top: 0;">📈 Training Progression — Per-Batch Elo</h3>
     <p style="font-size: 13px; color: #a8dadc; margin-top: -6px;">Quick 32-game/pair snapshots during training to watch learning curves (use the 5,000-game Advantage Leaderboard above for official rankings). Click legend items to toggle.</p>
     <div id="chartTooltip" class="tooltip">Hover over a generation point to inspect Elo &amp; win rate vs Heuristic.</div>
     <div id="content">Loading league history...</div>
@@ -244,7 +245,10 @@
         tbody.appendChild(tr);
       });
       tbl.appendChild(tbody);
-      box.appendChild(tbl);
+      const wrapScroll = document.createElement('div');
+      wrapScroll.className = 'table-scroll';
+      wrapScroll.appendChild(tbl);
+      box.appendChild(wrapScroll);
     }
 
     function colorClass(label) {
@@ -436,6 +440,11 @@
       }
       box.innerHTML = '';
       const hist = leagueHistory;
+      const latestGames = hist[hist.length - 1].games_total || 0;
+      const titleEl = document.getElementById('leagueChartTitle');
+      if (titleEl && latestGames > 0) {
+        titleEl.innerText = `📈 Training Progression — Per-Batch Elo (${latestGames.toLocaleString()} Games)`;
+      }
       const active = TRACKED.filter((t) => visibleKeys.has(t.key));
 
       const W = 700, H = 320, padL = 52, padR = 24, padT = 20, padB = 36;
@@ -554,7 +563,10 @@
         tbody.appendChild(tr);
       });
       tbl.appendChild(tbody);
-      box.appendChild(tbl);
+      const wrapScroll = document.createElement('div');
+      wrapScroll.className = 'table-scroll';
+      wrapScroll.appendChild(tbl);
+      box.appendChild(wrapScroll);
     }
 
     async function init() {
