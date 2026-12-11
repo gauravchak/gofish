@@ -15,7 +15,7 @@ from flask import Flask, jsonify, render_template, request, session
 from bots import BOT_OPTIONS, BOT_STARTING_ELO, MODELS_DIR, choose_bot_for_elo, create_bot
 from bots.heuristic import get_next_player_hints, get_unseen_mask, score_hand
 from game import GameEngine
-from game.analyzer import analyze_completed_deal
+from game.analyzer import analyze_completed_deal, estimate_opening_win_probs
 from game.crypto_store import (
     EncryptedFamilyStore,
     derive_room_credentials,
@@ -84,7 +84,12 @@ class RoomState:
     self.room_id = room_id
     self.lock = threading.Lock()
     self.family_store = family_store
-    self.engine = GameEngine(logger=None, family_store=family_store)
+    self.engine = GameEngine(
+        logger=None,
+        family_store=family_store,
+        deal_evaluator=estimate_opening_win_probs,
+        max_deal_attempts=4,
+    )
     self.bot_policies = {}
     self.bot_counter = 0
     self.bot_worker_running = False

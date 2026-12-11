@@ -35,6 +35,8 @@ class GameEngine:
       min_players=2,
       max_players=4,
       max_turns=160,
+      deal_evaluator=None,
+      max_deal_attempts=4,
   ):
     self.logger = logger
     self.family_store = family_store
@@ -42,6 +44,8 @@ class GameEngine:
     self.min_players = min_players
     self.max_players = max_players
     self.max_turns = max_turns
+    self.deal_evaluator = deal_evaluator
+    self.max_deal_attempts = max(1, int(max_deal_attempts))
     self.reset_lobby()
 
   def reset_lobby(self):
@@ -146,23 +150,47 @@ class GameEngine:
       return False
 
     rng = random.Random(seed) if seed is not None else random
-    deck = create_deck()
-    rng.shuffle(deck)
-
     self.num_players = len(self.players)
+    resolved_starter = int(starter_idx) % self.num_players
+    threshold = 1.0 / (2 * self.num_players)
+    attempts = self.max_deal_attempts if self.deal_evaluator is not None else 1
+
+    best_hands = None
+    best_shown = None
+    best_deck = None
+    best_min_prob = -1.0
+
+    for _ in range(attempts):
+      deck = create_deck()
+      rng.shuffle(deck)
+      cand_hands = [
+          [deck.pop() for _ in range(6)] for _ in range(self.num_players)
+      ]
+      cand_shown = [deck.pop()]
+      if self.deal_evaluator is None:
+        best_hands, best_shown, best_deck = cand_hands, cand_shown, deck
+        break
+      probs = self.deal_evaluator(
+          cand_hands, cand_shown[0], len(deck), resolved_starter
+      )
+      min_prob = min(probs) if probs else 0.0
+      if min_prob > best_min_prob:
+        best_min_prob = min_prob
+        best_hands, best_shown, best_deck = cand_hands, cand_shown, deck
+      if min_prob >= threshold:
+        break
+
     self.game_id = str(uuid.uuid4())[:8]
     self.started = True
-    self.deck = deck
-    self.hands = [
-        [self.deck.pop() for _ in range(6)] for _ in range(self.num_players)
-    ]
-    self.shown = [self.deck.pop()]
+    self.deck = best_deck
+    self.hands = best_hands
+    self.shown = best_shown
     # Private snapshot of the starting deal — ONLY used after game over for
     # Post-Game Luck-vs-Skill bot replays (never exposed during active play!).
     self.initial_hands = copy.deepcopy(self.hands)
     self.initial_deck = copy.deepcopy(self.deck)
     self.initial_shown = copy.deepcopy(self.shown)
-    self.starter_idx = int(starter_idx) % self.num_players
+    self.starter_idx = resolved_starter
     self.has_started_once = True
     self.turn = self.starter_idx
     self.turn_number = 0

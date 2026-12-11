@@ -332,6 +332,57 @@ class TestEngineAndTrajectories(unittest.TestCase):
     self.assertEqual(eng.winner, 'Draw')
     self.assertLessEqual(eng.turn_number, 6)
 
+  def test_fair_deal_filter_retries_up_to_max_and_picks_fairest(self):
+    # Fake evaluator returns skewed probs for attempts 1 & 2, balanced on attempt 3
+    calls = []
+    seq = [[0.85, 0.15], [0.90, 0.10], [0.55, 0.45], [0.99, 0.01]]
+
+    def eval_fn(hands, shown_card, deck_rem, starter_idx):
+      self.assertEqual(len(hands), 2)
+      self.assertEqual(len(shown_card), 2)
+      self.assertEqual(deck_rem, 39)
+      self.assertEqual(starter_idx, 0)
+      idx = len(calls)
+      calls.append(idx)
+      return seq[idx]
+
+    eng = GameEngine(deal_evaluator=eval_fn, max_deal_attempts=4)
+    eng.join_player('p0', 'A')
+    eng.join_player('p1', 'B')
+    self.assertTrue(eng.start_match(seed=77))
+    # Should stop immediately on attempt 3 when min_prob (0.45) >= 1/(2*2)=0.25!
+    self.assertEqual(len(calls), 3)
+
+    # If all 4 attempts fail threshold, engine picks the attempt with highest min_prob!
+    seen_hands = []
+    probs_4 = [[0.92, 0.08], [0.80, 0.20], [0.88, 0.12], [0.95, 0.05]]
+
+    def always_unfair(hands, shown_card, deck_rem, starter_idx):
+      seen_hands.append([list(h) for h in hands])
+      return probs_4[len(seen_hands) - 1]
+
+    eng2 = GameEngine(deal_evaluator=always_unfair, max_deal_attempts=4)
+    eng2.join_player('p0', 'A')
+    eng2.join_player('p1', 'B')
+    self.assertTrue(eng2.start_match(seed=88))
+    self.assertEqual(len(seen_hands), 4)
+    # Attempt index 1 (min_prob=0.20) is the fairest of the 4!
+    self.assertEqual(eng2.initial_hands, seen_hands[1])
+
+    # Estimator smoke test (both PyTorch and pure-Python Heuristic fallback)
+    from game.analyzer import estimate_opening_win_probs
+
+    strong = [(9, '♥'), (9, '♦'), (9, '♠'), (4, '♣'), (5, '♣'), (6, '♣')]
+    weak = [(2, '♠'), (5, '♥'), (8, '♦'), (11, '♣'), (13, '♠'), (1, '♦')]
+    p_pre = estimate_opening_win_probs([strong, weak], (3, '♠'), 39, use_torch=False)
+    self.assertEqual(p_pre, [1.0, 0.0])
+
+    semi_strong = [(9, '♥'), (9, '♦'), (4, '♣'), (5, '♣'), (2, '♣'), (13, '♥')]
+    for use_t in (False, True):
+      probs = estimate_opening_win_probs([semi_strong, weak], (3, '♠'), 39, use_torch=use_t)
+      self.assertAlmostEqual(sum(probs), 1.0, places=5)
+      self.assertGreater(probs[0], probs[1])
+
 
 if __name__ == '__main__':
   unittest.main()

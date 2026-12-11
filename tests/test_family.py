@@ -723,6 +723,11 @@ class TestFamilyStoreAndElo(unittest.TestCase):
         ld = c1.get('/league_data').get_json()
         self.assertIn('advantage_leaderboard', ld)
         self.assertIn('bot_options', ld)
+
+        # Verify web room engine enables the 4-attempt fair-deal evaluator.
+        rm = web_app.room_manager.enter_room(phrase)['room']
+        self.assertIsNotNone(rm.engine.deal_evaluator)
+        self.assertEqual(rm.engine.max_deal_attempts, 4)
       finally:
         web_app.room_manager = orig_rm
 
