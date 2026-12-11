@@ -253,11 +253,41 @@ class TestEngineAndTrajectories(unittest.TestCase):
   def test_rematch_preserves_players(self):
     eng, _ = self._make_two_player_engine(seed=1)
     first_id = eng.game_id
+    self.assertEqual(eng.turn, 0)
     self.assertTrue(eng.rematch(seed=2))
     self.assertNotEqual(eng.game_id, first_id)
     self.assertEqual(len(eng.players), 2)
     self.assertEqual(eng.player_name(0), 'Alice')
     self.assertEqual(eng.player_name(1), 'Bob')
+    # Rematch rotates the starting seat cleanly!
+    self.assertEqual(eng.turn, 1)
+    self.assertTrue(eng.rematch(seed=3))
+    self.assertEqual(eng.turn, 0)
+
+  def test_sort_hand_and_ui_highlights(self):
+    eng, _ = self._make_two_player_engine(seed=15)
+    eng.hands[0] = [[9, '♠'], [4, '♣'], [9, '♥'], [6, '♣'], [9, '♦'], [5, '♣']]
+    hand_ids = {card_to_id(c) for c in eng.hands[0]}
+    eng.deck = [c for c in eng.deck if card_to_id(c) not in hand_ids]
+    obs_before = eng.get_observation(0)
+
+    self.assertTrue(eng.sort_hand(0, mode='rank'))
+    self.assertEqual([c[0] for c in eng.hands[0]], [4, 5, 6, 9, 9, 9])
+    self.assertEqual(eng.get_observation(0)['hand_ids'], obs_before['hand_ids'])
+
+    self.assertTrue(eng.sort_hand(0, mode='suit'))
+    self.assertEqual(eng.get_observation(0)['hand_ids'], obs_before['hand_ids'])
+
+    ui = eng.get_ui_state('p1')
+    # All 6 cards form two valid 3-card sets -> all 6 indices highlighted!
+    self.assertEqual(ui['complete_set_indices'], [0, 1, 2, 3, 4, 5])
+    self.assertEqual(len(ui['discard_pile']), 1)
+
+    # Drawing from Hidden highlights last_drawn_idx in UI state
+    self.assertTrue(eng.draw(0, 'T')['ok'])
+    ui_after = eng.get_ui_state('p1')
+    self.assertIsNotNone(ui_after['last_drawn_idx'])
+    self.assertEqual(ui_after['last_drawn_idx'], 6)
 
   def test_compact_gzip_logger_appends_and_reloads(self):
     with tempfile.TemporaryDirectory() as tmpdir:

@@ -47,16 +47,16 @@ def _min_cards_to_win(hand_cards):
   return max(0, 6 - best_overlap)
 
 
-def _make_replay_engine(players, hands, deck, shown):
+def _make_replay_engine(players, hands, deck, shown, starter_idx=0):
   """Creates a fresh headless GameEngine initialized to an exact starting deal."""
   eng = GameEngine(logger=None, family_store=None)
   for idx, p in enumerate(players):
     eng.join_player(f'sim:{idx}', p['name'], player_type=p.get('type', 'human'))
-  eng.start_match(seed=1)
+  eng.start_match(seed=1, starter_idx=starter_idx)
   eng.hands = copy.deepcopy(hands)
   eng.deck = copy.deepcopy(deck)
   eng.shown = copy.deepcopy(shown)
-  eng.turn = 0
+  eng.turn = int(starter_idx) % len(players)
   eng.turn_number = 0
   eng.step_count = 0
   eng.phase = 'DRAW'
@@ -121,7 +121,7 @@ def _score_trajectory_decisions(players, trajectory):
       for _ in range(n)
   ]
   if not trajectory or not HAS_TORCH:
-    return per_seat
+    return per_seat, []
 
   from bots.heuristic import get_next_player_hints, get_unseen_mask, is_winning_hand_ids
   from ml.features import extract_afterstate_features
@@ -132,6 +132,7 @@ def _score_trajectory_decisions(players, trajectory):
   optimal = [0] * n
   max_mistake = [None] * n  # (regret, turn_num, desc)
   max_gain = [None] * n     # (gain, turn_num, desc)
+  turn_log = []
 
   for step in trajectory:
     s = step.get('player')
@@ -184,6 +185,16 @@ def _score_trajectory_decisions(players, trajectory):
         max_mistake[s] = (regret, turn_num, mistake_desc)
       if max_gain[s] is None or gain > max_gain[s][0]:
         max_gain[s] = (gain, turn_num, gain_desc)
+      best_draw_lbl = f'Shown {shown_lbl}' if val_shown >= val_hidden else 'Hidden'
+      chosen_draw_lbl = f'Shown {shown_lbl}' if chosen_act == 'S' else 'Hidden'
+      turn_log.append({
+          'turn': turn_num,
+          'player': players[s]['name'],
+          'phase': 'DRAW',
+          'action': f'Draw {chosen_draw_lbl}',
+          'best': best_draw_lbl,
+          'regret_pct': round(100.0 * regret),
+      })
       continue
 
     legal_ids = step.get('legal_action_ids') or []
@@ -198,10 +209,7 @@ def _score_trajectory_decisions(players, trajectory):
     unseen_mask = get_unseen_mask(step)
     nw, nd = get_next_player_hints(step)
     deck_rem = step.get('deck_remaining', 0)
-    took_shown = (
-        step.get('last_picked_shown_id') is not None
-        or len(hand7) == 7
-    )
+    took_shown = step.get('last_picked_shown_id') is not None
 
     vals = []
     feat_rows = []
@@ -258,6 +266,14 @@ def _score_trajectory_decisions(players, trajectory):
           turn_num,
           f'Turn {turn_num}: put down {chosen_lbl} (+{100.0 * gain:.0f}% vs avg)',
       )
+    turn_log.append({
+        'turn': turn_num,
+        'player': players[s]['name'],
+        'phase': 'DISCARD',
+        'action': f'Put down {chosen_lbl}',
+        'best': best_lbl,
+        'regret_pct': round(100.0 * regret),
+    })
 
   for s in range(n):
     total_d = len(regrets[s])
@@ -281,7 +297,7 @@ def _score_trajectory_decisions(players, trajectory):
             else ''
         ),
     }
-  return per_seat
+  return per_seat, turn_log
 
 
 def analyze_completed_deal(
@@ -294,6 +310,7 @@ def analyze_completed_deal(
     seed=42,
     trajectory=None,
     final_hands=None,
+    starter_idx=0,
 ):
   """Replays a finished deal with top bots on the exact deck and scores human turns.
 
@@ -332,7 +349,9 @@ def analyze_completed_deal(
     for i in range(num_shuffles):
       shuffled_deck = copy.deepcopy(initial_deck)
       rng.shuffle(shuffled_deck)
-      eng = _make_replay_engine(players, initial_hands, shuffled_deck, initial_shown)
+      eng = _make_replay_engine(
+          players, initial_hands, shuffled_deck, initial_shown, starter_idx=starter_idx
+      )
       bot = shuffle_bots[i % len(shuffle_bots)]
       w_idx, _ = _play_with_bot(eng, bot)
       if w_idx is None:
@@ -347,7 +366,9 @@ def analyze_completed_deal(
   exact_bot_wins = [0] * n
   panel_results = []
   for label, bot in exact_panel:
-    eng = _make_replay_engine(players, initial_hands, initial_deck, initial_shown)
+    eng = _make_replay_engine(
+        players, initial_hands, initial_deck, initial_shown, starter_idx=starter_idx
+    )
     w_idx, turns = _play_with_bot(eng, bot)
     if w_idx is None:
       for s in range(n):
@@ -377,7 +398,7 @@ def analyze_completed_deal(
   else:
     expected_probs = exact_probs
 
-  decision_stats = _score_trajectory_decisions(players, trajectory)
+  decision_stats, turn_log = _score_trajectory_decisions(players, trajectory)
 
   is_draw = winner_idx is None
   player_reports = []
@@ -456,4 +477,5 @@ def analyze_completed_deal(
       'panel_results': panel_results,
       'players': player_reports,
       'expected_win_probs': expected_probs,
+      'turn_log': turn_log[:80],
   }

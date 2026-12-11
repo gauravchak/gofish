@@ -381,6 +381,68 @@ class AlphaZeroLiteBot(BotPolicy):
       }
     return card
 
+  def score_discard_options(self, obs):
+    """Returns [(card_id, score), ...] using AlphaZero's actual 1-ply lookahead scores."""
+    hand7 = obs['hand_ids']
+    legal_ids, all_action_feats = extract_all_action_features(obs)
+    unseen_mask = get_unseen_mask(obs)
+    unseen_ids = mask_to_ids(unseen_mask)
+    next_wanted, next_discarded = get_next_player_hints(obs)
+    deck_rem = obs['deck_remaining']
+
+    h6_list = []
+    imm_feats = []
+    win_flags = []
+    for idx, cid in enumerate(legal_ids):
+      h_idx = hand7.index(cid)
+      h6 = hand7[:h_idx] + hand7[h_idx + 1 :]
+      h6_list.append(h6)
+      imm_feats.append(all_action_feats[idx][:AFTERSTATE_DIM])
+      win_flags.append(is_winning_hand_ids(h6))
+
+    imm_vals = self.value_bot.net.predict_batch(imm_feats)
+    base_feats = [
+        extract_afterstate_features(
+            h6, unseen_mask, deck_rem, next_wanted, next_discarded
+        )
+        for h6 in h6_list
+    ]
+    base_vals = self.value_bot.net.predict_batch(base_feats)
+
+    with torch.no_grad():
+      prior_logits = self.discard_policy(
+          torch.tensor(all_action_feats, dtype=torch.float32)
+      )
+      priors = torch.softmax(prior_logits, dim=-1).tolist()
+
+    guide_scores = [
+        1.0 if win_flags[i] else (0.90 * imm_vals[i] + 0.10 * priors[i])
+        for i in range(len(legal_ids))
+    ]
+    ranked = sorted(
+        range(len(legal_ids)), key=lambda i: guide_scores[i], reverse=True
+    )
+
+    final_scores = [
+        1.0 if win_flags[i] else float(imm_vals[i])
+        for i in range(len(legal_ids))
+    ]
+    for idx in ranked[: self.top_k_discards]:
+      if win_flags[idx]:
+        continue
+      lookahead_v = self._expected_next_turn_value(
+          h6_list[idx],
+          unseen_ids,
+          unseen_mask,
+          deck_rem,
+          next_wanted,
+          next_discarded,
+      )
+      defense_delta = imm_vals[idx] - base_vals[idx]
+      final_scores[idx] = max(0.0, min(1.0, float(lookahead_v + defense_delta)))
+
+    return [(cid, final_scores[i]) for i, cid in enumerate(legal_ids)]
+
   def build_selfplay_samples(self, search_steps, afterstates, outcome_01):
     """Builds (value_samples, policy_samples) from one AlphaZero self-play game!
 

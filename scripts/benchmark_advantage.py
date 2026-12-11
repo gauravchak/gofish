@@ -146,6 +146,8 @@ def _summarize_entry(bot_key, name, res_h, res_t):
     category = 'rl'
   elif bot_key in ('heuristic', 'tree_1ply'):
     category = 'baseline'
+  elif bot_key == 'tree_2ply':
+    category = 'classical'
   else:
     category = 'starter'
 
@@ -171,9 +173,10 @@ def _summarize_entry(bot_key, name, res_h, res_t):
 def run_benchmark(pairs_per_opp=1250, seed=500000):
   """Runs the official 5,000-game Advantage Leaderboard benchmark and saves JSON."""
   t0 = time.time()
-  n_workers = min(6, max(2, mp.cpu_count() - 2))
+  n_workers = min(12, max(2, mp.cpu_count() - 2))
 
   bot_keys = [
+      'rl_alphazero',
       'rl_q_learning',
       'rl_td_value',
       'rl_ensemble_soft',
@@ -181,6 +184,7 @@ def run_benchmark(pairs_per_opp=1250, seed=500000):
       'rl_grpo_xray',
       'rl_policy_gradient',
       'rl_distilled',
+      'tree_2ply',
       'tree_1ply',
       'heuristic',
       'novice',

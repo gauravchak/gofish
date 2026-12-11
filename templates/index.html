@@ -88,13 +88,36 @@
       display: inline-block; background: white; color: black; font-size: 24px; font-weight: bold;
       padding: 16px 13px; margin: 5px; border-radius: 10px; cursor: pointer; min-width: 44px;
       box-shadow: 0 4px 6px rgba(0,0,0,0.3); user-select: none;
+      transition: transform 0.14s ease, box-shadow 0.14s ease, border-color 0.14s ease, opacity 0.14s ease;
     }
     .card-sm { font-size: 17px; padding: 9px 8px; margin: 3px; min-width: 30px; cursor: default; }
     .card-xs { font-size: 13px; padding: 4px 6px; margin: 2px; min-width: 22px; cursor: default; border-radius: 6px; }
     .card-locked { opacity: 0.45; cursor: not-allowed; border: 2px dashed #ffd166; }
+    .card-new { box-shadow: 0 0 0 3px #ffd166, 0 6px 14px rgba(255, 209, 102, 0.45); animation: popIn 0.28s ease-out; }
+    .card-in-set { border-bottom: 4px solid #2a9d8f; background: #f2fbf8; }
+    .card-discardable:hover { transform: translateY(-4px); box-shadow: 0 8px 14px rgba(0,0,0,0.38); }
+    .card-armed { transform: translateY(-6px); box-shadow: 0 0 0 3px #ff6b6b, 0 8px 16px rgba(230,57,70,0.5); }
+    .hand-discard-mode { border: 1.5px solid rgba(255, 209, 102, 0.55); box-shadow: 0 0 18px rgba(255, 209, 102, 0.14); }
+    .pile-active { box-shadow: 0 0 0 3px #ffd166, 0 6px 16px rgba(255, 209, 102, 0.45); animation: pilePulse 1.5s infinite; }
+    .pile-idle { opacity: 0.78; cursor: default; }
+    @keyframes popIn { 0% { transform: scale(0.84) translateY(-6px); } 100% { transform: scale(1) translateY(0); } }
+    @keyframes pilePulse { 0%, 100% { box-shadow: 0 0 0 2px #ffd166, 0 4px 12px rgba(255,209,102,0.35); } 50% { box-shadow: 0 0 0 4px #ffd166, 0 6px 18px rgba(255,209,102,0.6); } }
     .red { color: #d90429; }
     .deck { background: #2b2d42; color: white; border: 2px solid #8d99ae; }
     .set-sep { display: inline-block; width: 14px; }
+    .hand-tools { display: flex; justify-content: center; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .btn-mini { font-size: 12px; min-height: 30px; padding: 4px 10px; margin: 0; border-radius: 8px; background: rgba(255,255,255,0.14); color: #d8f3dc; font-weight: 600; }
+    .btn-mini:hover { background: rgba(255,255,255,0.24); }
+    .mute-btn { background: rgba(255,255,255,0.1); color: white; font-size: 14px; padding: 6px 8px; min-height: 34px; border-radius: 9px; margin: 0; flex-shrink: 0; }
+    .dead-cards-toggle { width: 100%; background: transparent; color: #a8dadc; font-size: 13px; font-weight: 700; min-height: 34px; padding: 4px 8px; margin: 0; display: flex; justify-content: space-between; align-items: center; }
+    .dead-cards-grid { margin-top: 6px; display: flex; flex-wrap: wrap; justify-content: center; gap: 2px; }
+    .coached-pill { display: inline-block; padding: 2px 7px; border-radius: 10px; font-size: 11px; font-weight: 700; background: rgba(69,123,157,0.35); color: #a8dadc; margin-left: 6px; }
+    .replay-details { margin-top: 8px; border-top: 1px solid rgba(255,255,255,0.12); padding-top: 6px; font-size: 12px; color: #d8f3dc; }
+    .replay-details summary { cursor: pointer; color: #ffd166; font-weight: 700; padding: 4px 0; }
+    .replay-row { display: flex; justify-content: space-between; gap: 8px; padding: 3px 0; border-bottom: 1px solid rgba(255,255,255,0.06); }
+    .confetti-layer { position: fixed; inset: 0; pointer-events: none; z-index: 60; overflow: hidden; }
+    .confetti-bit { position: absolute; top: -12px; width: 9px; height: 14px; border-radius: 2px; animation: confettiFall 2.2s linear forwards; }
+    @keyframes confettiFall { 0% { transform: translateY(0) rotate(0deg); opacity: 1; } 100% { transform: translateY(105vh) rotate(540deg); opacity: 0; } }
 
     /* 16px inputs/selects prevent iOS Safari auto-zoom! */
     input[type="text"], select {
@@ -110,6 +133,7 @@
     .btn-green { background: #2a9d8f; color: white; }
     .btn-gold { background: #e9c46a; color: black; }
     .btn-blue { background: #457b9d; color: white; }
+    .btn-red { background: #e63946; color: white; }
     .status { font-size: 19px; font-weight: bold; color: #ffd166; margin: 8px 0; }
     .hint { font-size: 13px; color: #ffd166; margin-top: 6px; min-height: 18px; }
     .roster { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin: 8px 0; }
@@ -254,7 +278,10 @@
         </button>
       </nav>
 
-      <button id="stopGameBtn" type="button" class="btn-stop-inline" style="display: none;" onclick="confirmStopGame()">Stop</button>
+      <div style="display: flex; align-items: center; gap: 4px; flex-shrink: 0;">
+        <button id="muteBtn" type="button" class="mute-btn" title="Toggle sound" onclick="toggleSoundMute()">🔊</button>
+        <button id="stopGameBtn" type="button" class="btn-stop-inline" style="display: none;" onclick="confirmStopGame()">Stop</button>
+      </div>
     </header>
 
     <!-- Non-blocking latest-message preview toast when on the Game tab -->
@@ -302,6 +329,9 @@
           <p id="lobbyInfo" style="margin: 6px 0;">Players joined: 0 / 4</p>
           <div id="lobbyRoster" class="roster"></div>
           <p id="myIdentity" style="font-size: 17px; color: #ffd166; margin: 8px 0;"></p>
+          <div id="leaveLobbyWrap" style="display: none; margin-bottom: 6px;">
+            <button id="leaveLobbyBtn" type="button" class="btn-mini" onclick="post('/leave_lobby')">Leave Lobby</button>
+          </div>
           <div id="joinControls">
             <select id="nameSelect" style="display: none;" onchange="onNameSelectChange()"></select>
             <input type="text" id="nameInput" placeholder="Enter your name" maxlength="20">
@@ -378,7 +408,7 @@
             <div id="dealAnalysisBox" class="analysis-box" style="display: none;"></div>
 
             <div style="margin: 14px 0 6px;">
-              <div class="card deck" onclick="post('/draw', {source: 'T'})">
+              <div id="hiddenDeckCard" class="card deck" onclick="post('/draw', {source: 'T'})">
                 Hidden<br><span id="deckCount" style="font-size:13px;"></span>
               </div>
               <div id="shownCard" class="card" onclick="post('/draw', {source: 'S'})">?</div>
@@ -388,6 +418,13 @@
           <div class="box" id="myHandBox">
             <div id="handPrompt" style="font-size: 14px;">Your Hand (Tap a card to move it to the front of your hand):</div>
             <div id="hand"></div>
+            <div class="hand-tools">
+              <button type="button" class="btn-mini" onclick="post('/sort_hand', {mode: 'rank'})">↕ Sort Rank</button>
+              <button type="button" class="btn-mini" onclick="post('/sort_hand', {mode: 'suit'})">♠ Sort Suit</button>
+              <label style="display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: #a8dadc; cursor: pointer;">
+                <input type="checkbox" id="twoTapDiscardChk" style="margin: 0;" onchange="toggleTwoTapDiscard()"> 2-tap discard
+              </label>
+            </div>
             <div id="actionHint" class="hint"></div>
             <div id="phoneFriendBox" style="display: none; margin-top: 10px; padding-top: 10px; border-top: 1px solid rgba(255,255,255,0.14);">
               <div style="display: flex; gap: 6px; justify-content: center; align-items: center; flex-wrap: wrap;">
@@ -396,6 +433,14 @@
               </div>
               <div id="coachAdviceBox" style="display: none; margin-top: 8px; padding: 10px; border-radius: 10px; background: rgba(0,0,0,0.28); text-align: left; font-size: 13px;"></div>
             </div>
+          </div>
+
+          <div class="box" id="deadCardsBox" style="display: none;">
+            <button type="button" id="deadCardsToggle" class="dead-cards-toggle" onclick="toggleDeadCards()">
+              <span id="deadCardsLabel">🪦 Buried Discard Pile (0)</span>
+              <span id="deadCardsArrow">▸</span>
+            </button>
+            <div id="deadCardsGrid" class="dead-cards-grid" style="display: none;"></div>
           </div>
 
           <div class="box" id="arenaHandsBox" style="display: none;">
@@ -450,9 +495,21 @@
     const queryStr = '';
     const NEW_PLAYER_OPTION = '__NEW__';
     const SAVED_PHRASE_KEY = 'gofish_saved_family_phrase_v1';
+    const SOUND_MUTE_KEY = 'gofish_sound_muted_v1';
+    const TWO_TAP_KEY = 'gofish_two_tap_discard_v1';
     let activePhrase = '';
     let isRoomUnlocked = false;
     let wasMyTurn = false;
+    let isSoundMuted = false;
+    let twoTapDiscard = false;
+    let armedDiscardIdx = null;
+    let deadCardsExpanded = false;
+    let lastDeadCardsKey = '';
+    let celebratedWinGameId = '';
+    try {
+      isSoundMuted = localStorage.getItem(SOUND_MUTE_KEY) === '1';
+      twoTapDiscard = localStorage.getItem(TWO_TAP_KEY) === '1';
+    } catch (e) {}
     let isSubmitting = false;
     let isRefreshing = false;
     let isSendingChat = false;
@@ -509,7 +566,72 @@
     }
     window.addEventListener('pointerdown', unlockAudio, {once: true});
 
+    function syncSoundButton() {
+      const btn = document.getElementById('muteBtn');
+      if (btn) btn.innerText = isSoundMuted ? '🔇' : '🔊';
+      const chk = document.getElementById('twoTapDiscardChk');
+      if (chk) chk.checked = twoTapDiscard;
+    }
+
+    function toggleSoundMute() {
+      isSoundMuted = !isSoundMuted;
+      try { localStorage.setItem(SOUND_MUTE_KEY, isSoundMuted ? '1' : '0'); } catch (e) {}
+      syncSoundButton();
+    }
+
+    function toggleTwoTapDiscard() {
+      const chk = document.getElementById('twoTapDiscardChk');
+      twoTapDiscard = Boolean(chk && chk.checked);
+      armedDiscardIdx = null;
+      lastHandKey = '';
+      try { localStorage.setItem(TWO_TAP_KEY, twoTapDiscard ? '1' : '0'); } catch (e) {}
+    }
+
+    function toggleDeadCards() {
+      deadCardsExpanded = !deadCardsExpanded;
+      document.getElementById('deadCardsGrid').style.display = deadCardsExpanded ? 'flex' : 'none';
+      document.getElementById('deadCardsArrow').innerText = deadCardsExpanded ? '▾' : '▸';
+    }
+
+    function celebrateWin() {
+      if (!isSoundMuted) {
+        try {
+          const AudioCls = window.AudioContext || window.webkitAudioContext;
+          if (AudioCls) {
+            if (!sharedAudioCtx) sharedAudioCtx = new AudioCls();
+            if (sharedAudioCtx.state === 'suspended') sharedAudioCtx.resume();
+            [523.25, 659.25, 783.99, 1046.5].forEach((freq, i) => {
+              const osc = sharedAudioCtx.createOscillator();
+              const g = sharedAudioCtx.createGain();
+              const t0 = sharedAudioCtx.currentTime + i * 0.09;
+              osc.type = 'triangle';
+              osc.frequency.setValueAtTime(freq, t0);
+              g.gain.setValueAtTime(0.12, t0);
+              g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.35);
+              osc.connect(g); g.connect(sharedAudioCtx.destination);
+              osc.start(t0); osc.stop(t0 + 0.35);
+            });
+          }
+        } catch (e) {}
+      }
+      const layer = document.createElement('div');
+      layer.className = 'confetti-layer';
+      const colors = ['#ffd166', '#2a9d8f', '#e76f51', '#80ed99', '#a8dadc', '#ffbe0b'];
+      for (let i = 0; i < 36; i++) {
+        const bit = document.createElement('div');
+        bit.className = 'confetti-bit';
+        bit.style.left = (Math.random() * 100).toFixed(1) + '%';
+        bit.style.background = colors[i % colors.length];
+        bit.style.animationDelay = (Math.random() * 0.5).toFixed(2) + 's';
+        bit.style.animationDuration = (1.7 + Math.random() * 0.9).toFixed(2) + 's';
+        layer.appendChild(bit);
+      }
+      document.body.appendChild(layer);
+      setTimeout(() => layer.remove(), 2900);
+    }
+
     function notifyMyTurn() {
+      if (isSoundMuted) return;
       if (navigator.vibrate) {
         navigator.vibrate([200, 100, 200]);
       }
@@ -1055,6 +1177,12 @@
         top.className = 'analysis-row';
         const nm = document.createElement('strong');
         nm.innerText = `${p.won ? '🏆 ' : ''}${p.is_bot ? '🤖 ' : '🧑 '}${p.name}`;
+        if (p.coached_turns && p.coached_turns > 0) {
+          const cPill = document.createElement('span');
+          cPill.className = 'coached-pill';
+          cPill.innerText = `📞 Coached (${p.coached_turns})`;
+          nm.appendChild(cPill);
+        }
         const pill = document.createElement('span');
         pill.className = 'verdict-pill';
         pill.innerText = p.verdict;
@@ -1174,6 +1302,32 @@
           'Exact-deck bot winners: ' +
           analysis.panel_results.map((r) => `${r.bot} → ${r.winner}`).join(' · ');
         container.appendChild(foot);
+      }
+
+      if (analysis.turn_log && analysis.turn_log.length) {
+        const det = document.createElement('details');
+        det.className = 'replay-details';
+        const sum = document.createElement('summary');
+        sum.innerText = `🎞️ Turn-by-Turn Replay (${analysis.turn_log.length} decisions)`;
+        det.appendChild(sum);
+        analysis.turn_log.forEach((item) => {
+          const row = document.createElement('div');
+          row.className = 'replay-row';
+          const left = document.createElement('span');
+          left.innerText = `T${item.turn} ${item.player}: ${item.action}`;
+          const right = document.createElement('span');
+          if (item.regret_pct >= 5) {
+            right.className = 'delta-down';
+            right.innerText = `-${item.regret_pct}% (best: ${item.best})`;
+          } else {
+            right.className = 'delta-up';
+            right.innerText = '✓ Optimal';
+          }
+          row.appendChild(left);
+          row.appendChild(right);
+          det.appendChild(row);
+        });
+        container.appendChild(det);
       }
     }
 
@@ -1534,7 +1688,9 @@
         if (!isRoomUnlocked) hideGate();
 
         populateBotOptions(data.bot_options);
-        document.getElementById('datasetBadge').innerText = `${data.saved_games} games`;
+        const totalGames = data.saved_games > 0 ? data.saved_games : (data.room_games_count || 0);
+        document.getElementById('datasetBadge').innerText =
+          `${totalGames} ${totalGames === 1 ? 'game' : 'games'}`;
         document.getElementById('stopGameBtn').style.display = data.started ? 'inline-block' : 'none';
 
         const isMyTurn = Boolean(data.started && !data.winner && data.turn === data.my_player);
@@ -1601,9 +1757,11 @@
           if (data.my_player !== null) {
             idText.innerText = `✅ You joined as: ${data.my_name}`;
             joinControls.style.display = 'none';
+            document.getElementById('leaveLobbyWrap').style.display = 'block';
           } else {
             idText.innerText = 'Not joined yet';
             joinControls.style.display = 'block';
+            document.getElementById('leaveLobbyWrap').style.display = 'none';
             updateNameDropdown(data.saved_human_names, data.player_names);
             joinBtn.disabled = data.joined_count >= 4;
           }
@@ -1695,8 +1853,12 @@
             chip.appendChild(label);
             const eloTag = document.createElement('span');
             eloTag.className = 'chip-elo';
-            const lbEntry = findLeaderboardEntry(data.leaderboard, p.name);
-            eloTag.innerText = `(${formatSkillBadge(lbEntry)})`;
+            if (p.is_bot) {
+              eloTag.innerText = `(Elo ${Math.round(p.elo || 1000)})`;
+            } else {
+              const lbEntry = findLeaderboardEntry(data.leaderboard, p.name);
+              eloTag.innerText = `(${formatSkillBadge(lbEntry)})`;
+            }
             chip.appendChild(eloTag);
             playersBar.appendChild(chip);
           });
@@ -1705,9 +1867,40 @@
         document.getElementById('log').innerText = data.log;
         document.getElementById('deckCount').innerText = `(${data.deck_count} left)`;
 
+        const canDraw = Boolean(!data.winner && data.turn === data.my_player && data.phase === 'DRAW');
+        const hiddenEl = document.getElementById('hiddenDeckCard');
+        if (hiddenEl) {
+          hiddenEl.className = 'card deck ' + (canDraw ? 'pile-active' : 'pile-idle');
+        }
         const shownEl = document.getElementById('shownCard');
         shownEl.innerText = data.shown;
-        shownEl.className = 'card ' + colorClass(data.shown);
+        shownEl.className = 'card ' + colorClass(data.shown) + ' ' + (canDraw ? 'pile-active' : 'pile-idle');
+
+        // Buried discard pile viewer (excludes the top Shown card already displayed above)
+        const deadBox = document.getElementById('deadCardsBox');
+        const buried = (data.discard_pile && data.discard_pile.length > 1)
+          ? data.discard_pile.slice(0, -1).reverse()
+          : [];
+        if (buried.length > 0) {
+          deadBox.style.display = 'block';
+          document.getElementById('deadCardsLabel').innerText =
+            `🪦 Buried Discard Pile (${buried.length} dead ${buried.length === 1 ? 'card' : 'cards'})`;
+          const deadKey = JSON.stringify(buried);
+          if (deadKey !== lastDeadCardsKey) {
+            lastDeadCardsKey = deadKey;
+            const grid = document.getElementById('deadCardsGrid');
+            grid.innerHTML = '';
+            buried.forEach((lbl) => {
+              const sp = document.createElement('span');
+              sp.className = 'card card-xs ' + colorClass(lbl);
+              sp.innerText = lbl;
+              grid.appendChild(sp);
+            });
+          }
+        } else {
+          deadBox.style.display = 'none';
+          lastDeadCardsKey = '';
+        }
 
         const statusEl = document.getElementById('status');
         const winBox = document.getElementById('winningHandBox');
@@ -1722,6 +1915,10 @@
           winBox.style.display = 'none';
         } else if (data.winner) {
           statusEl.innerText = `🏆 ${data.winner} Wins!`;
+          if (data.my_name && data.winner === data.my_name && celebratedWinGameId !== data.game_id) {
+            celebratedWinGameId = data.game_id;
+            celebrateWin();
+          }
           winBox.style.display = 'block';
           const winKey = JSON.stringify({w: data.winner, s: data.winning_sets, h: data.winning_hand});
           if (winKey !== lastWinBoxKey) {
@@ -1758,11 +1955,23 @@
         }
 
         const canDiscard = Boolean(!data.winner && data.turn === data.my_player && data.phase === 'DISCARD');
+        if (!canDiscard) armedDiscardIdx = null;
+        document.getElementById('myHandBox').classList.toggle('hand-discard-mode', canDiscard);
         document.getElementById('handPrompt').innerText = canDiscard
-          ? "Your Hand (Tap a card to put it down):"
+          ? (twoTapDiscard
+              ? "Your Turn — Tap a card twice to put it down:"
+              : "Your Turn — Tap a card to put it down:")
           : "Your Hand (Tap a card to move it to the front of your hand):";
 
-        const handKey = JSON.stringify({hand: data.hand, canDiscard, lock: data.forbidden_discard_idx});
+        const completeSetSet = new Set(data.complete_set_indices || []);
+        const handKey = JSON.stringify({
+          hand: data.hand,
+          canDiscard,
+          lock: data.forbidden_discard_idx,
+          drawn: data.last_drawn_idx,
+          sets: data.complete_set_indices || [],
+          armed: armedDiscardIdx,
+        });
         if (handKey !== lastHandKey) {
           lastHandKey = handKey;
           const handEl = document.getElementById('hand');
@@ -1770,10 +1979,23 @@
           data.hand.forEach((label, idx) => {
             const div = document.createElement('div');
             const isLocked = canDiscard && data.forbidden_discard_idx === idx;
-            div.className = 'card ' + colorClass(label) + (isLocked ? ' card-locked' : '');
+            const isNew = canDiscard && data.last_drawn_idx === idx;
+            const isInSet = completeSetSet.has(idx);
+            const isArmed = canDiscard && twoTapDiscard && armedDiscardIdx === idx;
+            div.className =
+              'card ' + colorClass(label) +
+              (isLocked ? ' card-locked' : '') +
+              (isNew ? ' card-new' : '') +
+              (isInSet ? ' card-in-set' : '') +
+              (canDiscard && !isLocked ? ' card-discardable' : '') +
+              (isArmed ? ' card-armed' : '');
             div.innerText = label;
             if (isLocked) {
               div.title = 'Just picked from Shown — pick a different card to put down';
+            } else if (isNew) {
+              div.title = 'Just drawn this turn';
+            } else if (isInSet) {
+              div.title = 'Part of a valid 3-card set!';
             }
             div.onclick = () => {
               if (isLocked) {
@@ -1781,7 +2003,20 @@
                   'Cannot put down the exact card you just picked from Shown.';
                 return;
               }
-              canDiscard ? post('/discard', {index: idx}) : post('/reorder', {index: idx});
+              if (canDiscard) {
+                if (twoTapDiscard && armedDiscardIdx !== idx) {
+                  armedDiscardIdx = idx;
+                  document.getElementById('actionHint').innerText =
+                    `Tap ${label} again to put it down.`;
+                  lastHandKey = '';
+                  refresh();
+                  return;
+                }
+                armedDiscardIdx = null;
+                post('/discard', {index: idx});
+              } else {
+                post('/reorder', {index: idx});
+              }
             };
             handEl.appendChild(div);
           });
@@ -1831,6 +2066,7 @@
       showGate();
     }
 
+    syncSoundButton();
     setInterval(refresh, 750);
     initApp();
   </script>

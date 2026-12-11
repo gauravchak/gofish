@@ -375,6 +375,21 @@ class TestPyTorchRLBots(unittest.TestCase):
     self.assertEqual(len(scored), len(obs_d['legal_action_ids']))
     self.assertTrue(eng_e.discard(0, ens_soft.choose_discard(obs_d), by_index=False)['ok'])
 
+    # 5. Verify AlphaZeroLiteBot.score_discard_options() aligns with choose_discard()
+    az = create_bot('rl_alphazero')
+    eng_az = GameEngine()
+    eng_az.join_player('p0', az.name, player_type=az.player_type)
+    eng_az.join_player('p1', 'Opp', player_type='human')
+    eng_az.start_match(seed=88)
+    eng_az.draw(0, 'T')
+    obs_az = eng_az.get_observation(0)
+    az_choice = az.choose_discard(obs_az)
+    az_scored = az.score_discard_options(obs_az)
+    self.assertEqual(len(az_scored), len(obs_az['legal_action_ids']))
+    top_cid = max(az_scored, key=lambda x: x[1])[0]
+    from game import id_to_card
+    self.assertEqual(id_to_card(top_cid), az_choice)
+
 
 if __name__ == '__main__':
   unittest.main()

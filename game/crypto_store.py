@@ -136,6 +136,7 @@ class EncryptedFamilyStore(FamilyStore):
     loaded.setdefault('players', {})
     loaded.setdefault('recent_results', [])
     loaded.setdefault('analyzed_games', {})
+    loaded.setdefault('recent_deal_analyses', [])
     return loaded
 
   def _save(self):

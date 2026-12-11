@@ -414,6 +414,8 @@ def _compute_and_record_deal_analysis(room, expected_game_id=None):
     final_hands = copy.deepcopy(room.engine.hands)
     trajectory = copy.deepcopy(room.engine.trajectory)
     winner_idx = room.engine.winner_idx
+    starter_idx = room.engine.starter_idx
+    coached_turns = list(room.engine.coached_turns)
 
   try:
     report = analyze_completed_deal(
@@ -426,8 +428,11 @@ def _compute_and_record_deal_analysis(room, expected_game_id=None):
         seed=abs(hash(game_id)) % 1000000,
         trajectory=trajectory,
         final_hands=final_hands,
+        starter_idx=starter_idx,
     )
     report['game_id'] = game_id
+    for idx, rep in enumerate(report.get('players', [])):
+      rep['coached_turns'] = coached_turns[idx] if idx < len(coached_turns) else 0
 
     with room.lock:
       if room.engine.game_id != game_id or room.engine.winner is None:
@@ -688,6 +693,16 @@ def _score_discard_options(bot, obs_disc):
         }
         for cid, q in zip(legal_ids, q_vals)
     ]
+  elif bot.player_type == 'bot:rl_alphazero' and hasattr(bot, 'score_discard_options'):
+    scored = bot.score_discard_options(obs_disc)
+    items = [
+        {
+            'card': card_label(id_to_card(cid)),
+            'raw': v,
+            'display': f'{100*v:.0f}% win',
+        }
+        for cid, v in scored
+    ]
   elif bot.player_type in ('bot:rl_td_value', 'bot:rl_alphazero'):
     from ml.features import extract_afterstate_features
 
@@ -839,6 +854,8 @@ def api_phone_a_friend():
       )
     phase = room.engine.phase
     obs = room.engine.get_observation(p_idx)
+    if p_idx < len(room.engine.coached_turns):
+      room.engine.coached_turns[p_idx] += 1
     shown_lbl = (
         card_label(room.engine.shown[-1]) if room.engine.shown else 'Empty'
     )
@@ -888,6 +905,17 @@ def join_game():
     raw_name = ''
   with room.lock:
     result = room.engine.join_player(did, name=raw_name, player_type='human')
+  return jsonify(result)
+
+
+@app.route('/leave_lobby', methods=['POST'])
+def leave_lobby_route():
+  room, err = _require_room()
+  if err:
+    return err
+  did = get_device_id()
+  with room.lock:
+    result = room.engine.remove_player(did)
   return jsonify(result)
 
 
@@ -1117,6 +1145,9 @@ def get_state():
         e for e in state.get('leaderboard', []) if not e.get('is_bot')
     ]
     state['recent_games'] = room.family_store.list_recent_deal_analyses(limit=5)
+    state['room_games_count'] = len(
+        room.family_store.data.get('recent_results', [])
+    )
     state['room_id'] = room.room_id
     state['locked'] = False
     state['bot_options'] = list(BOT_OPTIONS)
@@ -1194,6 +1225,21 @@ def reorder_card():
   return jsonify({'ok': ok})
 
 
+@app.route('/sort_hand', methods=['POST'])
+def sort_hand_route():
+  room, err = _require_room()
+  if err:
+    return err
+  did = get_device_id()
+  mode = get_json_body().get('mode', 'rank')
+  if mode not in ('rank', 'suit'):
+    mode = 'rank'
+  with room.lock:
+    p = room.engine.get_player_index(did)
+    ok = room.engine.sort_hand(p, mode=mode)
+  return jsonify({'ok': ok})
+
+
 @app.route('/draw', methods=['POST'])
 def draw_card():
   room, err = _require_room()
@@ -1228,5 +1274,6 @@ def discard_card():
 
 if __name__ == '__main__':
   debug_mode = os.environ.get('FLASK_DEBUG') == '1'
-  host = '127.0.0.1' if debug_mode else '0.0.0.0'
-  app.run(host=host, port=7171, debug=debug_mode)
+  host = os.environ.get('GOFISH_HOST') or ('127.0.0.1' if debug_mode else '0.0.0.0')
+  port = int(os.environ.get('GOFISH_PORT', '7171'))
+  app.run(host=host, port=port, debug=debug_mode)

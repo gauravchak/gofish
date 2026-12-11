@@ -676,6 +676,44 @@ class TestFamilyStoreAndElo(unittest.TestCase):
     gaurav_rep = report['players'][0]
     self.assertIn('winning Shown 10♠', gaurav_rep['biggest_mistake'])
     self.assertLess(gaurav_rep['play_quality_pct'], 80.0)
+    self.assertTrue(len(report['turn_log']) >= 2)
+
+  def test_leave_lobby_sort_hand_and_coached_turns(self):
+    import app as web_app
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+      orig_rm = web_app.room_manager
+      try:
+        web_app.room_manager = web_app.RoomManager(data_dir=tmpdir)
+        c1 = web_app.app.test_client()
+        c2 = web_app.app.test_client()
+        phrase = 'Two roads diverged in a yellow wood'
+        self.assertTrue(
+            c1.post('/api/enter_room', json={'phrase': phrase, 'confirm_create': True})
+            .get_json()['ok']
+        )
+        self.assertTrue(c2.post('/api/enter_room', json={'phrase': phrase}).get_json()['ok'])
+
+        # Join and leave lobby cleanly before start.
+        self.assertTrue(c1.post('/join', json={'name': 'Alice'}).get_json()['ok'])
+        self.assertEqual(c1.get('/state').get_json()['joined_count'], 1)
+        self.assertTrue(c1.post('/leave_lobby').get_json()['ok'])
+        self.assertEqual(c1.get('/state').get_json()['joined_count'], 0)
+
+        # Re-join both, start, test sort_hand and coached_turns tracking.
+        self.assertTrue(c1.post('/join', json={'name': 'Alice'}).get_json()['ok'])
+        self.assertTrue(c2.post('/join', json={'name': 'Bob'}).get_json()['ok'])
+        self.assertTrue(c1.post('/start').get_json()['ok'])
+        self.assertFalse(c1.post('/leave_lobby').get_json()['ok'])
+        self.assertTrue(c1.post('/sort_hand', json={'mode': 'rank'}).get_json()['ok'])
+        self.assertTrue(c1.post('/sort_hand', json={'mode': 'suit'}).get_json()['ok'])
+        self.assertTrue(
+            c1.post('/api/phone_a_friend', json={'bot_key': 'heuristic'}).get_json()['ok']
+        )
+        state = c1.get('/state').get_json()
+        self.assertEqual(state['coached_turns'], [1, 0])
+      finally:
+        web_app.room_manager = orig_rm
 
 
 if __name__ == '__main__':

@@ -5,9 +5,9 @@ acting player (hand, discard pile, public_history, deck_remaining).
 
 Why suit-invariant features?
   - Suits (♥, ♦, ♣, ♠) are completely symmetric in Two-Sets-of-3.
-  - Compressing a 6-card hand + table context into 16 clean numbers lets all
-    three RL models learn strong strategy within a few thousand games (instead
-    of needing hundreds of thousands of games on raw 52-bit vectors).
+  - Compressing a 6-card hand + table context into 24 afterstate numbers (28
+    with action deltas) lets all RL models learn strong strategy within a few
+    thousand games (instead of needing hundreds of thousands on raw 52-bit vectors).
 """
 
 from bots.heuristic import (
@@ -234,7 +234,7 @@ def extract_afterstate_features(
 
 
 def extract_state_features(obs):
-  """Builds the 16-element feature vector for the player's current observation."""
+  """Builds the 24-element feature vector for the player's current observation."""
   unseen_mask = get_unseen_mask(obs)
   next_wanted, next_discarded = get_next_player_hints(obs)
   hand_ids = obs['hand_ids']
@@ -278,7 +278,7 @@ def extract_state_features(obs):
 def extract_action_features(
     obs, action, unseen_mask=None, next_wanted=None, next_discarded=None
 ):
-  """Builds the 20-element (state, action) feature vector for Q-Learning & Policy Gradient.
+  """Builds the 28-element (state, action) feature vector for Q-Learning & Policy Gradient.
 
   Works cleanly for BOTH phases:
     - DRAW: action is 'S' or 'T'
