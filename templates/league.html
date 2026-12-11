@@ -2,18 +2,17 @@
 <html>
 <head>
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Bot Lab & League — Family Rummy</title>
+  <title>Bot Lab & Official Leaderboard — Family Rummy</title>
   <style>
     body { font-family: system-ui, sans-serif; text-align: center; background: #1b4d3e; color: white; padding: 20px; }
-    .box { background: rgba(0,0,0,0.25); padding: 18px; border-radius: 12px; max-width: 820px; margin: 16px auto; }
+    .box { background: rgba(0,0,0,0.25); padding: 18px; border-radius: 12px; max-width: 860px; margin: 16px auto; }
     a { color: #ffd166; text-decoration: none; font-weight: bold; }
     select, button { font-size: 14px; padding: 9px 14px; border-radius: 8px; border: none; margin: 4px; font-weight: 600; }
     button { cursor: pointer; }
     button:disabled { opacity: 0.45; cursor: not-allowed; }
-    .btn-gold { background: #e9c46a; color: black; }
     .btn-green { background: #2a9d8f; color: white; }
     .btn-blue { background: #457b9d; color: white; }
-    svg { width: 100%; max-width: 740px; height: auto; background: rgba(0,0,0,0.22); border-radius: 10px; }
+    svg { width: 100%; max-width: 760px; height: auto; background: rgba(0,0,0,0.22); border-radius: 10px; }
     .legend { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin: 12px 0; font-size: 13px; }
     .legend-item { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 16px; background: rgba(255,255,255,0.1); cursor: pointer; user-select: none; }
     .legend-off { opacity: 0.35; text-decoration: line-through; }
@@ -28,10 +27,6 @@
             padding: 12px 10px; margin: 4px; border-radius: 8px; min-width: 36px; box-shadow: 0 3px 5px rgba(0,0,0,0.3); }
     .red { color: #d90429; }
     .shown-wrap { display: inline-block; padding: 4px 10px; border: 2px dashed #ffd166; border-radius: 10px; margin-left: 12px; }
-    .vs-bar { display: flex; height: 28px; border-radius: 8px; overflow: hidden; margin: 12px auto; max-width: 600px; font-size: 13px; font-weight: bold; }
-    .vs-a { background: #2a9d8f; display: flex; align-items: center; justify-content: center; transition: width 0.4s; }
-    .vs-d { background: #8d99ae; display: flex; align-items: center; justify-content: center; transition: width 0.4s; }
-    .vs-b { background: #e76f51; display: flex; align-items: center; justify-content: center; transition: width 0.4s; }
     .rank-row { display: flex; align-items: center; gap: 10px; margin: 6px auto; max-width: 520px; font-size: 14px; }
     .rank-card { width: 44px; font-weight: bold; text-align: right; }
     .rank-track { flex: 1; background: rgba(255,255,255,0.12); height: 18px; border-radius: 9px; overflow: hidden; }
@@ -50,44 +45,28 @@
     .pill-base { background: rgba(255,209,102,0.2); color: #ffd166; margin-left: 6px; }
     .btn-toggle { background: rgba(255,255,255,0.14); color: white; font-size: 12px; padding: 5px 10px; }
     .btn-toggle.active { background: #e9c46a; color: black; }
+    details.curve-box summary { cursor: pointer; font-weight: 700; color: #a8dadc; font-size: 14px; list-style-position: inside; }
+    details.curve-box[open] summary { color: #ffd166; margin-bottom: 10px; }
   </style>
 </head>
 <body>
   <div style="margin-bottom: 10px;"><a href="/">← Back to Game Lobby</a></div>
-  <h2>🧪 PyTorch Bot Lab &amp; Strategy Advantage Leaderboard</h2>
+  <h2>🧪 PyTorch Bot Lab &amp; Official Strategy Leaderboard</h2>
 
-  <!-- 0. MAIN RANKING: OFFICIAL LUCK-ADJUSTED EXCESS ADVANTAGE LEADERBOARD -->
+  <!-- 0. SINGLE AUTHORITATIVE BOT RANKING -->
   <div class="box">
-    <h3 style="margin-top: 0;">🏆 Strategy Advantage Leaderboard (Excess Over Baseline)</h3>
+    <h3 style="margin-top: 0;">🏆 Official Bot Leaderboard (Frozen Checkpoints)</h3>
     <p id="advSubtitle" style="font-size: 13px; color: #a8dadc; margin-top: -6px;">
-      Ranked by how much better each strategy performs <strong>in excess of card luck</strong> against our Standard Baseline Pool (50% Heuristic + 50% Tree 1-Level) using paired duplicate deals.
+      Official ranking of all 18 strategies using their final frozen models via paired duplicate deals.
     </p>
     <div style="margin: 8px 0;">
       <button id="btnTopOnly" class="btn-toggle active" onclick="setAdvFilter(false)">Top Contenders</button>
       <button id="btnShowAll" class="btn-toggle" onclick="setAdvFilter(true)">Show All (incl. Beginner &amp; Random)</button>
     </div>
-    <div id="advantageBoard">Loading official 5,000-game advantage leaderboard...</div>
+    <div id="advantageBoard">Loading official leaderboard...</div>
   </div>
 
-  <!-- 1. INTERACTIVE INSTANT BOT-VS-BOT MATCHUP -->
-  <div class="box">
-    <h3 style="margin-top: 0;">⚔️ Run an Instant Bot-vs-Bot Matchup</h3>
-    <p style="font-size: 13px; color: #a8dadc; margin-top: -6px;">Pick any two bots and run paired duplicate-deal matches right in your browser (measures both Luck Splits &amp; Skill Advantage)!</p>
-    <div>
-      <select id="matchBotA"></select>
-      <span style="font-weight: bold; margin: 0 4px;">vs</span>
-      <select id="matchBotB"></select>
-      <select id="matchGames">
-        <option value="10">10 games</option>
-        <option value="20" selected>20 games</option>
-        <option value="40">40 games</option>
-      </select>
-      <button id="runMatchBtn" class="btn-gold" onclick="runMatchup()">⚔️ Run Matchup!</button>
-    </div>
-    <div id="matchResult" style="margin-top: 10px;"></div>
-  </div>
-
-  <!-- 2. INTERACTIVE "ASK THE BOT'S BRAIN" CARD SANDBOX -->
+  <!-- 1. INTERACTIVE "ASK THE BOT'S BRAIN" CARD SANDBOX -->
   <div class="box">
     <h3 style="margin-top: 0;">🧠 Ask a Bot's Brain (Interactive Hand Sandbox)</h3>
     <p style="font-size: 13px; color: #a8dadc; margin-top: -6px;">Deal a hand, decide what <em>you</em> would do, then inspect how any Rules, Tree, or PyTorch RL bot scores every move!</p>
@@ -100,12 +79,16 @@
     <div id="brainResult"></div>
   </div>
 
-  <!-- 3. INTERACTIVE GENERATIONAL ELO PROGRESSION CHART -->
+  <!-- 2. COLLAPSIBLE TRAINING LEARNING CURVES (NOT A SECOND RANKING) -->
   <div class="box">
-    <h3 id="leagueChartTitle" style="margin-top: 0;">📈 Training Progression — Per-Batch Elo</h3>
-    <p style="font-size: 13px; color: #a8dadc; margin-top: -6px;">Quick 32-game/pair snapshots during training to watch learning curves (use the 5,000-game Advantage Leaderboard above for official rankings). Click legend items to toggle.</p>
-    <div id="chartTooltip" class="tooltip">Hover over a generation point to inspect Elo &amp; win rate vs Heuristic.</div>
-    <div id="content">Loading league history...</div>
+    <details class="curve-box">
+      <summary id="leagueChartTitle">📈 Training Learning Curves (100K-Game Mid-Training Snapshots — Not Official Rankings)</summary>
+      <p style="font-size: 13px; color: #a8dadc; margin-top: 4px;">
+        Shows noisy 32-game/pair checkpoint checks during RL league training (used only to promote better weights). Click legend items to toggle.
+      </p>
+      <div id="chartTooltip" class="tooltip">Hover over a generation point to inspect mid-training snapshot Elo.</div>
+      <div id="content">Loading training curves...</div>
+    </details>
   </div>
 
   <script>
@@ -135,7 +118,7 @@
     function renderAdvantageBoard() {
       const box = document.getElementById('advantageBoard');
       if (!advantageData || !advantageData.entries || !advantageData.entries.length) {
-        box.innerText = 'No 5,000-game Advantage Leaderboard yet. Run: python -m scripts.benchmark_advantage';
+        box.innerText = 'No official leaderboard yet. Run: python -m scripts.benchmark_advantage';
         return;
       }
       const allRows = advantageData.entries;
@@ -148,10 +131,10 @@
 
       const sub = document.getElementById('advSubtitle');
       const ocoText = (oco && oco.adaptive_games > 0)
-        ? ` + ${oco.adaptive_games.toLocaleString()} Online Frank-Wolfe D-Optimal adaptive H2H games (log det I: +${oco.log_det_gain})`
+        ? ` + ${oco.adaptive_games.toLocaleString()} Online Frank-Wolfe adaptive H2H games (log det I: +${oco.log_det_gain})`
         : '';
       sub.innerText =
-        `Excess skill advantage over ${advantageData.baseline_description} ` +
+        `Official ranking vs ${advantageData.baseline_description} ` +
         `(${advantageData.games_per_bot.toLocaleString()} anchor games / strategy${ocoText} · updated ${advantageData.generated_at}).`;
 
       const maxAbs = Math.max(
@@ -318,78 +301,6 @@
       });
     }
 
-    async function runMatchup() {
-      const btn = document.getElementById('runMatchBtn');
-      const resBox = document.getElementById('matchResult');
-      btn.disabled = true;
-      resBox.innerText = '⏳ Running matches...';
-      try {
-        const res = await fetch('/api/arena_match', {
-          method: 'POST',
-          headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({
-            bot_a: document.getElementById('matchBotA').value,
-            bot_b: document.getElementById('matchBotB').value,
-            games: Number(document.getElementById('matchGames').value),
-          }),
-        });
-        const data = await res.json();
-        if (!data.ok) {
-          resBox.innerText = data.error || 'Match failed.';
-          return;
-        }
-        resBox.innerHTML = '';
-        const pA = Math.round((100 * data.wins_a) / data.games);
-        const pD = Math.round((100 * data.draws) / data.games);
-        const pB = Math.max(0, 100 - pA - pD);
-
-        const bar = document.createElement('div');
-        bar.className = 'vs-bar';
-        if (pA > 0) {
-          const seg = document.createElement('div');
-          seg.className = 'vs-a'; seg.style.width = pA + '%';
-          seg.innerText = `${pA}%`; bar.appendChild(seg);
-        }
-        if (pD > 0) {
-          const seg = document.createElement('div');
-          seg.className = 'vs-d'; seg.style.width = pD + '%';
-          seg.innerText = `${pD}%`; bar.appendChild(seg);
-        }
-        if (pB > 0) {
-          const seg = document.createElement('div');
-          seg.className = 'vs-b'; seg.style.width = pB + '%';
-          seg.innerText = `${pB}%`; bar.appendChild(seg);
-        }
-        resBox.appendChild(bar);
-
-        const summary = document.createElement('div');
-        summary.style.fontSize = '14px';
-        summary.innerText =
-          `${data.bot_a_name}: ${data.wins_a} wins (${data.avg_a_ms} ms/move)  ·  ` +
-          `${data.bot_b_name}: ${data.wins_b} wins (${data.avg_b_ms} ms/move)  ·  ` +
-          `Draws: ${data.draws}  ·  Avg turns: ${data.avg_turns}`;
-        resBox.appendChild(summary);
-
-        if (data.skill) {
-          const s = data.skill;
-          const skillLine = document.createElement('div');
-          skillLine.style.fontSize = '13px';
-          skillLine.style.color = '#ffd166';
-          skillLine.style.marginTop = '6px';
-          const sign = s.excess_per_100 >= 0 ? '+' : '';
-          skillLine.innerText =
-            `🎯 Luck-Adjusted Skill (${s.total_pairs} duplicate deals): ` +
-            `Skill Sweeps (2-0) ${s.sweeps_a} vs ${s.sweeps_b}  ·  ` +
-            `Luck Splits (1-1): ${s.luck_splits}  ·  ` +
-            `Decisive Skill Win%: ${s.decisive_win_pct_a}%  ·  ` +
-            `Excess Advantage: ${sign}${s.excess_per_100} / 100 deals`;
-          resBox.appendChild(skillLine);
-        }
-      } finally {
-        btn.disabled = false;
-      }
-    }
-
     async function dealPuzzle() {
       const res = await fetch('/api/random_puzzle');
       currentPuzzle = await res.json();
@@ -486,7 +397,7 @@
     function renderLeagueChart() {
       const box = document.getElementById('content');
       if (!leagueHistory.length) {
-        box.innerText = 'No league history yet. Run: python -m scripts.league';
+        box.innerText = 'No training curve history yet. Run: python -m scripts.league';
         return;
       }
       box.innerHTML = '';
@@ -494,7 +405,7 @@
       const latestGames = hist[hist.length - 1].games_total || 0;
       const titleEl = document.getElementById('leagueChartTitle');
       if (titleEl && latestGames > 0) {
-        titleEl.innerText = `📈 Training Progression — Per-Batch Elo (${latestGames.toLocaleString()} Games)`;
+        titleEl.innerText = `📈 View ${latestGames.toLocaleString()}-Game RL Training Curves (32-game mid-training snapshots — not official rankings)`;
       }
       const active = TRACKED.filter((t) => visibleKeys.has(t.key));
 
@@ -585,49 +496,12 @@
         leg.appendChild(item);
       });
       box.appendChild(leg);
-
-      const tbl = document.createElement('table');
-      const thead = document.createElement('thead');
-      const hr = document.createElement('tr');
-      ['Gen (Games)', 'AlphaZero', 'DeepSets', 'PPO', 'Double DQN', 'TD Value', 'Heuristic', 'Tree 1-Ply', 'Tree 2-Ply'].forEach((h) => {
-        const th = document.createElement('th'); th.innerText = h; hr.appendChild(th);
-      });
-      thead.appendChild(hr); tbl.appendChild(thead);
-
-      const tbody = document.createElement('tbody');
-      hist.forEach((row) => {
-        const tr = document.createElement('tr');
-        const cols = [
-          `Gen ${row.generation} (${row.games_total.toLocaleString()})`,
-          row.elos.rl_alphazero,
-          row.elos.rl_deepsets,
-          row.elos.rl_policy_gradient,
-          row.elos.rl_q_learning,
-          row.elos.rl_td_value,
-          row.elos.heuristic,
-          row.elos.tree_1ply,
-          row.elos.tree_2ply,
-        ];
-        cols.forEach((val, idx) => {
-          const td = document.createElement('td');
-          td.innerText = idx === 0 ? String(val) : (val !== undefined ? String(Math.round(val)) : '—');
-          tr.appendChild(td);
-        });
-        tbody.appendChild(tr);
-      });
-      tbl.appendChild(tbody);
-      const wrapScroll = document.createElement('div');
-      wrapScroll.className = 'table-scroll';
-      wrapScroll.appendChild(tbl);
-      box.appendChild(wrapScroll);
     }
 
     async function init() {
       const res = await fetch('/league_data');
       const data = await res.json();
       const opts = data.bot_options || [];
-      fillSelect('matchBotA', opts, 'rl_q_learning');
-      fillSelect('matchBotB', opts, 'heuristic');
       fillSelect('brainBotSelect', opts, 'rl_ensemble_soft');
       advantageData = data.advantage_leaderboard || null;
       leagueHistory = data.available ? (data.history || []) : [];
