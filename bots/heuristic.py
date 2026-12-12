@@ -56,7 +56,12 @@ def _build_lookup_tables():
     for x, y, z in ((a, b, c), (a, c, b), (b, c, a)):
       pair = (x, y) if x < y else (y, x)
       pair_completer_masks[pair] = pair_completer_masks.get(pair, 0) | (1 << z)
-      single_partner_masks[x] |= 1 << y
+    # x shares a valid set with BOTH other members of the set. Recording only
+    # one partner made the relation asymmetric, which broke suit-permutation
+    # invariance of features derived from these masks.
+    single_partner_masks[a] |= (1 << b) | (1 << c)
+    single_partner_masks[b] |= (1 << a) | (1 << c)
+    single_partner_masks[c] |= (1 << a) | (1 << b)
 
   return valid_set_masks, pair_completer_masks, tuple(single_partner_masks)
 

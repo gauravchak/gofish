@@ -3,13 +3,18 @@
 import os
 import tempfile
 import unittest
+from itertools import permutations
 
 from bots import HAS_TORCH, create_bot
+from bots.heuristic import get_unseen_mask
 from game import GameEngine
+from game.rules import card_to_id
 from ml.features import (
     ACTION_DIM,
     AFTERSTATE_DIM,
+    AFTERSTATE_FEATURE_NAMES,
     extract_action_features,
+    extract_afterstate_features,
     extract_state_features,
 )
 
@@ -47,6 +52,71 @@ class TestFeatures(unittest.TestCase):
     self.assertEqual(len(extract_state_features(obs_disc)), AFTERSTATE_DIM)
     cid = obs_disc['legal_action_ids'][0]
     self.assertEqual(len(extract_action_features(obs_disc, cid)), ACTION_DIM)
+
+  def test_afterstate_features_strictly_suit_permutation_invariant(self):
+    """All 30 afterstate features must be identical under all 24 suit perms.
+
+    Regression test for the single_flexibility bug: SINGLE_PARTNER_MASKS used
+    to record only one partner per set member, making the partner relation
+    asymmetric and leaking suit identity into the features.
+    """
+    suits = ('♥', '♦', '♣', '♠')
+    hand = [[2, '♥'], [3, '♥'], [7, '♦'], [7, '♣'], [11, '♠'], [13, '♥']]
+    discard_pile = [[4, '♥'], [7, '♠'], [1, '♥']]
+
+    def permute(cards, perm):
+      return [[r, suits[perm[suits.index(s)]]] for r, s in cards]
+
+    self.assertEqual(AFTERSTATE_DIM, 30)
+
+    base_vec = None
+    for perm in permutations(range(4)):
+      hand_ids = [card_to_id(c) for c in permute(hand, perm)]
+      discard_ids = [card_to_id(c) for c in permute(discard_pile, perm)]
+      # Opponent (player 1) publicly picked a Shown card and never discarded
+      # it, so get_unseen_mask must treat it symmetrically across suits too.
+      picked = card_to_id(permute([[9, '♦']], perm)[0])
+      history = (
+          {
+              'player': 1,
+              'phase': 'DRAW',
+              'source': 'S',
+              'card_id': picked,
+              'turn_number': 3,
+          },
+      )
+      obs = {
+          'hand_ids': hand_ids,
+          'discard_pile_ids': discard_ids,
+          'player': 0,
+          'num_players': 2,
+          'public_history': history,
+          'deck_remaining': 40,
+      }
+      unseen_mask = get_unseen_mask(obs)
+      vec = extract_afterstate_features(
+          hand_ids,
+          unseen_mask,
+          40,
+          next_wanted={picked},
+          next_discarded=set(),
+          discarded_id=hand_ids[0],
+          num_players=2,
+      )
+      self.assertEqual(len(vec), AFTERSTATE_DIM)
+      if base_vec is None:
+        base_vec = vec
+        continue
+      for i, name in enumerate(AFTERSTATE_FEATURE_NAMES):
+        self.assertAlmostEqual(
+            vec[i],
+            base_vec[i],
+            places=12,
+            msg=(
+                f'Feature {name!r} is not suit-invariant under permutation '
+                f'{perm}: {vec[i]} != {base_vec[i]}'
+            ),
+        )
 
 
 @unittest.skipUnless(HAS_TORCH, 'PyTorch not installed')
