@@ -231,6 +231,114 @@ class TestPlaywrightE2E(unittest.TestCase):
         server.server_close()
         web_app.room_manager = orig_rm
 
+  def test_whats_this_full_onboarding_tour_and_cleanup(self):
+    import glob
+    from playwright.sync_api import sync_playwright
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+      orig_rm = web_app.room_manager
+      web_app.room_manager = web_app.RoomManager(data_dir=tmpdir)
+      server = make_server('127.0.0.1', 0, web_app.app, threaded=True)
+      port = server.server_port
+      base_url = f'http://127.0.0.1:{port}'
+      srv_thread = threading.Thread(target=server.serve_forever, daemon=True)
+      srv_thread.start()
+
+      try:
+        with sync_playwright() as p:
+          browser = p.chromium.launch(headless=True)
+          try:
+            ctx = browser.new_context(viewport={'width': 390, 'height': 844})
+            page = ctx.new_page()
+
+            page.goto(base_url, wait_until='domcontentloaded')
+            page.locator('#gateBox').wait_for(state='visible')
+            # Phrase input is visible text; chat tabs hidden at gate.
+            self.assertEqual(page.get_attribute('#phraseInput', 'type'), 'text')
+            self.assertFalse(page.locator('#segTabs').is_visible())
+
+            # Quick Rules modal works from Gate.
+            page.click('#gateRulesBtn')
+            page.locator('#rulesModal').wait_for(state='visible')
+            page.click('#rulesModal button:has-text("Got It")')
+            page.locator('#rulesModal').wait_for(state='hidden')
+
+            # Start "What's this?" onboarding tour.
+            page.click('#whatsThisBtn')
+            page.locator('#tourCard').wait_for(state='visible')
+            self.assertIn('Welcome to Family Rummy', page.inner_text('#tourTitle'))
+
+            # Step 1: Random passphrase auto-generated.
+            page.click('#tourActions button:has-text("Start Tour")')
+            page.wait_for_function(
+                "document.getElementById('phraseInput').value.trim().length >= 20"
+            )
+            page.click('#tourActions button:has-text("Next")')
+
+            # Step 2: Enter Family Room -> Confirm Create -> Lobby.
+            page.click('#enterRoomBtn')
+            page.locator('#confirmCreateBtn').wait_for(state='visible')
+            self.assertIn('Confirm New Room', page.inner_text('#tourTitle'))
+            page.click('#confirmCreateBtn')
+
+            page.locator('#lobbyBox').wait_for(state='visible')
+            page.locator('#onboardingRoomBadge').wait_for(state='visible')
+            page.wait_for_function(
+                "document.getElementById('tourTitle').innerText.includes('Welcome to the Family Lobby')"
+            )
+            self.assertEqual(page.inner_text('#tourStepBadge').upper(), 'STEP 3 OF 6')
+            self.assertEqual(page.input_value('#nameInput'), 'Guest')
+            self.assertFalse(page.locator('#datasetBadge').is_visible())
+            room_id = page.evaluate("fetch('/state').then(r => r.json()).then(d => d.room_id)")
+            enc_files = glob.glob(os.path.join(tmpdir, 'families', '*.json.enc'))
+            self.assertEqual(len(enc_files), 1)
+
+            # Step 3: Quick Play Solo -> Goal -> Draw -> Discard -> Companion Bar.
+            page.click('#quickPlayBtn')
+            page.locator('#gameArea').wait_for(state='visible')
+            page.wait_for_function(
+                "document.getElementById('tourTitle').innerText.includes('Two Sets of 3')"
+            )
+            goal_overlap = page.evaluate("""() => {
+              const c = document.getElementById('tourCard').getBoundingClientRect();
+              const r = document.getElementById('tourSpotlightRing').getBoundingClientRect();
+              return !(c.right <= r.left || c.left >= r.right || c.bottom <= r.top || c.top >= r.bottom);
+            }""")
+            self.assertFalse(goal_overlap)
+            page.click('#tourActions button:has-text("Got it")')
+            page.wait_for_function(
+                "document.getElementById('tourTitle').innerText.includes('Draw 1 Card')"
+            )
+            page.click('#hiddenDeckCard')
+            page.wait_for_function(
+                "document.getElementById('tourTitle').innerText.includes('Put 1 Card Down')"
+            )
+            page.locator('#hand .card:not(.card-locked)').first.click()
+            page.locator('#tourMiniBar').wait_for(state='visible')
+
+            # Finish game cleanly and verify Tour Complete + Delete Practice Room.
+            room = web_app.room_manager.get_room(room_id)
+            with room.lock:
+              room.engine.winner = 'Guest'
+              room.engine.winner_idx = 0
+            page.locator('#tourCard').wait_for(state='visible')
+            self.assertIn('Practice Hand', page.inner_text('#tourTitle'))
+            page.click('#tourActions button:has-text("Delete Practice Room")')
+
+            page.locator('#gateBox').wait_for(state='visible')
+            page.locator('#gateNotice').wait_for(state='visible')
+            self.assertIn('Practice room deleted', page.inner_text('#gateNotice'))
+            self.assertEqual(glob.glob(os.path.join(tmpdir, 'families', '*.json.enc')), [])
+            self.assertIsNone(
+                page.evaluate("localStorage.getItem('gofish_saved_family_phrase_v1')")
+            )
+          finally:
+            browser.close()
+      finally:
+        server.shutdown()
+        server.server_close()
+        web_app.room_manager = orig_rm
+
 
 if __name__ == '__main__':
   unittest.main()

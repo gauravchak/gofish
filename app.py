@@ -21,6 +21,7 @@ from game.crypto_store import (
     derive_room_credentials,
     load_or_create_secret,
     room_exists_on_disk,
+    room_file_path,
     validate_passphrase,
 )
 from game.rules import card_label, id_to_card, sort_cards
@@ -37,6 +38,7 @@ MAX_CHAT_LEN = 160
 CHAT_COOLDOWN_S = 0.8
 CHAT_RELAY_TTL_S = 20.0
 ROOM_IDLE_TTL_S = 1800.0
+ONBOARDING_IDLE_TTL_S = 900.0
 ENTER_RATE_LIMIT_MAX = 20
 ENTER_RATE_LIMIT_WINDOW_S = 60.0
 
@@ -80,8 +82,10 @@ def _sanitize_chat_text(raw):
 class RoomState:
   """Isolated in-memory state for one passphrase-protected family room."""
 
-  def __init__(self, room_id, family_store):
+  def __init__(self, room_id, family_store, is_onboarding=False):
     self.room_id = room_id
+    self.is_onboarding = bool(is_onboarding)
+    self.deleted = False
     self.lock = threading.Lock()
     self.family_store = family_store
     self.engine = GameEngine(
@@ -216,7 +220,7 @@ class RoomManager:
       q.append(now)
       return True
 
-  def enter_room(self, phrase, confirm_create=False):
+  def enter_room(self, phrase, confirm_create=False, onboarding=False):
     """Validates phrase, unlocks an existing room or creates a new encrypted one."""
     ok, err = validate_passphrase(phrase)
     if not ok:
@@ -248,9 +252,14 @@ class RoomManager:
       if not exists:
         store._save()
 
-      room = RoomState(room_id=room_id, family_store=store)
+      is_new = not exists
+      room = RoomState(
+          room_id=room_id,
+          family_store=store,
+          is_onboarding=bool(onboarding and is_new),
+      )
       self.rooms[room_id] = room
-      return {'ok': True, 'room': room, 'is_new': (not exists)}
+      return {'ok': True, 'room': room, 'is_new': is_new}
 
   def get_room(self, room_id):
     if not room_id:
@@ -258,23 +267,75 @@ class RoomManager:
     with self.registry_lock:
       room = self.rooms.get(room_id)
       if room is not None:
+        if room.deleted:
+          return None
         room.touch()
       return room
+
+  def _remove_room_file(self, room_id):
+    path = room_file_path(self.families_dir, room_id)
+    if os.path.exists(path):
+      try:
+        os.remove(path)
+      except OSError:
+        pass
+
+  def delete_room(
+      self, room_id, only_if_onboarding=True, allow_evicted_disk_cleanup=False
+  ):
+    """Deletes a room from RAM, wipes its key, and removes its encrypted file."""
+    if not room_id:
+      return False
+    with self.registry_lock:
+      room = self.rooms.get(room_id)
+      if room is not None:
+        if only_if_onboarding and not room.is_onboarding:
+          return False
+        del self.rooms[room_id]
+    if room is not None:
+      with room.lock:
+        room.deleted = True
+        room.engine.reset_lobby()
+        room.bot_policies.clear()
+        room.pending_chat_outbox.clear()
+        room.chat_last_sent_at.clear()
+        room.last_deal_analysis = None
+        room.deal_analysis_in_flight_game_id = None
+        room.family_store.wipe_key()
+      self._remove_room_file(room_id)
+      return True
+    if not only_if_onboarding or allow_evicted_disk_cleanup:
+      existed = room_exists_on_disk(self.families_dir, room_id)
+      self._remove_room_file(room_id)
+      return existed
+    return False
 
   def evict_idle_rooms(self, max_idle_s=ROOM_IDLE_TTL_S):
     """Evicts inactive rooms from RAM and wipes their encryption keys."""
     now = time.monotonic()
     evicted = 0
+    evicted_onboarding_ids = []
     with self.registry_lock:
       for rid in list(self.rooms.keys()):
         room = self.rooms[rid]
-        if (now - room.last_active_at) < max_idle_s:
+        ttl = (
+            min(max_idle_s, ONBOARDING_IDLE_TTL_S)
+            if room.is_onboarding
+            else max_idle_s
+        )
+        if (now - room.last_active_at) < ttl:
           continue
         if room.bot_worker_running or room.deal_analysis_in_flight_game_id:
           continue
         del self.rooms[rid]
-        room.family_store.wipe_key()
+        with room.lock:
+          room.deleted = True
+          room.family_store.wipe_key()
+        if room.is_onboarding:
+          evicted_onboarding_ids.append(rid)
         evicted += 1
+    for rid in evicted_onboarding_ids:
+      self._remove_room_file(rid)
     return evicted
 
 
@@ -326,7 +387,7 @@ def _bot_turn_loop(room):
   try:
     while True:
       with room.lock:
-        if not room.engine.started or room.engine.winner is not None:
+        if room.deleted or not room.engine.started or room.engine.winner is not None:
           return
         current_idx = room.engine.turn
         current_player = room.engine.players[current_idx]
@@ -353,7 +414,8 @@ def _bot_turn_loop(room):
 
       with room.lock:
         if (
-            not room.engine.started
+            room.deleted
+            or not room.engine.started
             or room.engine.winner is not None
             or room.engine.game_id != expected_game_id
             or room.engine.step_count != expected_step
@@ -367,7 +429,7 @@ def _bot_turn_loop(room):
         if thought:
           room.last_bot_thought = f'{current_player["name"]}: {thought}'
         game_finished = room.engine.winner is not None
-      if game_finished:
+      if game_finished and not room.deleted:
         schedule_deal_analysis_if_needed(room)
   finally:
     with room.lock:
@@ -397,7 +459,7 @@ def _compute_and_record_deal_analysis(room, expected_game_id=None):
   """Computes Luck-vs-Skill bot replay and records Bridge-style alpha/skill."""
   game_id = None
   with room.lock:
-    if not room.engine.started or room.engine.winner is None:
+    if room.deleted or not room.engine.started or room.engine.winner is None:
       return None
     if expected_game_id is not None and room.engine.game_id != expected_game_id:
       return None
@@ -439,7 +501,11 @@ def _compute_and_record_deal_analysis(room, expected_game_id=None):
       rep['coached_turns'] = coached_turns[idx] if idx < len(coached_turns) else 0
 
     with room.lock:
-      if room.engine.game_id != game_id or room.engine.winner is None:
+      if (
+          room.deleted
+          or room.engine.game_id != game_id
+          or room.engine.winner is None
+      ):
         return report
       players_db = room.family_store.data.get('players', {})
       prev_skills = {}
@@ -529,20 +595,75 @@ def api_enter_room():
   body = get_json_body()
   phrase = body.get('phrase', '')
   confirm_create = bool(body.get('confirm_create', False))
-  res = room_manager.enter_room(phrase, confirm_create=confirm_create)
+  onboarding = bool(body.get('onboarding', False))
+  res = room_manager.enter_room(
+      phrase, confirm_create=confirm_create, onboarding=onboarding
+  )
   if not res['ok']:
     status = 400 if not res.get('needs_confirm') else 200
     return jsonify(res), status
 
   get_device_id()
   room = res['room']
+  prev_onb_id = session.pop('onboarding_room_id', None)
+  if prev_onb_id and prev_onb_id != room.room_id:
+    room_manager.delete_room(
+        prev_onb_id, only_if_onboarding=True, allow_evicted_disk_cleanup=True
+    )
   session['room_id'] = room.room_id
-  return jsonify({'ok': True, 'room_id': room.room_id, 'is_new': res['is_new']})
+  if res['is_new'] and room.is_onboarding:
+    session['onboarding_room_id'] = room.room_id
+  return jsonify({
+      'ok': True,
+      'room_id': room.room_id,
+      'is_new': res['is_new'],
+      'is_onboarding': bool(
+          room.is_onboarding
+          and session.get('onboarding_room_id') == room.room_id
+      ),
+  })
+
+
+def _cleanup_session_onboarding_room():
+  room_id = session.get('room_id')
+  onb_id = session.get('onboarding_room_id')
+  deleted = False
+  if onb_id and (not room_id or onb_id == room_id):
+    deleted = room_manager.delete_room(
+        onb_id, only_if_onboarding=True, allow_evicted_disk_cleanup=True
+    )
+  session.pop('room_id', None)
+  session.pop('onboarding_room_id', None)
+  return deleted
 
 
 @app.route('/api/leave_room', methods=['POST'])
 def api_leave_room():
-  session.pop('room_id', None)
+  deleted = False
+  if session.get('onboarding_room_id') == session.get('room_id'):
+    deleted = _cleanup_session_onboarding_room()
+  else:
+    session.pop('room_id', None)
+  return jsonify({'ok': True, 'deleted': deleted})
+
+
+@app.route('/api/end_onboarding', methods=['POST'])
+def api_end_onboarding():
+  """Deletes the temporary onboarding practice room created in this session."""
+  deleted = _cleanup_session_onboarding_room()
+  return jsonify({'ok': True, 'deleted': deleted})
+
+
+@app.route('/api/keep_onboarding_room', methods=['POST'])
+def api_keep_onboarding_room():
+  """Converts the temporary onboarding practice room into a permanent room."""
+  room, err = _require_room()
+  if err:
+    return err
+  if session.get('onboarding_room_id') == room.room_id:
+    with room.lock:
+      room.is_onboarding = False
+    session.pop('onboarding_room_id', None)
   return jsonify({'ok': True})
 
 
@@ -1117,6 +1238,10 @@ def get_state():
         room.family_store.data.get('recent_results', [])
     )
     state['room_id'] = room.room_id
+    state['is_onboarding'] = bool(
+        room.is_onboarding
+        and session.get('onboarding_room_id') == room.room_id
+    )
     state['locked'] = False
     state['bot_options'] = list(BOT_OPTIONS)
     state['bot_speed'] = room.bot_speed_key
