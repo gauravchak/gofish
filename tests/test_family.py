@@ -826,6 +826,36 @@ class TestFamilyStoreAndElo(unittest.TestCase):
       finally:
         web_app.room_manager = orig_rm
 
+  def test_quick_play_automatically_matches_bot_by_elo(self):
+    import app as web_app
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+      orig_rm = web_app.room_manager
+      try:
+        web_app.room_manager = web_app.RoomManager(data_dir=tmpdir)
+        c = web_app.app.test_client()
+        phrase = 'Two roads diverged in a yellow wood'
+        self.assertTrue(
+            c.post('/api/enter_room', json={'phrase': phrase, 'confirm_create': True})
+            .get_json()['ok']
+        )
+        # New 1000 Elo player gets matched with Random Bot (starter tier).
+        self.assertTrue(c.post('/quick_play', json={'name': 'Alice'}).get_json()['ok'])
+        s1 = c.get('/state').get_json()
+        self.assertEqual(s1['players'][1]['type'], 'bot:random')
+
+        # Boost Alice's Elo to 1050 and verify next Quick Play matches Heuristic Bot!
+        room = web_app.room_manager.get_room(s1['room_id'])
+        with room.lock:
+          room.family_store.data['players']['Alice']['elo'] = 1050.0
+          room.family_store._save()
+        self.assertTrue(c.post('/restart').get_json()['ok'])
+        self.assertTrue(c.post('/quick_play', json={'name': 'Alice'}).get_json()['ok'])
+        s2 = c.get('/state').get_json()
+        self.assertEqual(s2['players'][1]['type'], 'bot:heuristic')
+      finally:
+        web_app.room_manager = orig_rm
+
 
 if __name__ == '__main__':
   unittest.main()
