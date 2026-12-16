@@ -731,6 +731,101 @@ class TestFamilyStoreAndElo(unittest.TestCase):
       finally:
         web_app.room_manager = orig_rm
 
+  def test_onboarding_room_lifecycle_isolation_and_cleanup(self):
+    import app as web_app
+    from game.crypto_store import room_file_path
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+      orig_rm = web_app.room_manager
+      try:
+        web_app.room_manager = web_app.RoomManager(data_dir=tmpdir)
+        c_onb = web_app.app.test_client()
+        c_real = web_app.app.test_client()
+        c_attacker = web_app.app.test_client()
+
+        # 1. Create a normal real family room first.
+        real_phrase = 'Two roads diverged in a yellow wood'
+        self.assertTrue(
+            c_real.post('/api/enter_room', json={'phrase': real_phrase, 'confirm_create': True})
+            .get_json()['ok']
+        )
+        real_id = c_real.get('/state').get_json()['room_id']
+        real_path = room_file_path(web_app.room_manager.families_dir, real_id)
+        self.assertTrue(os.path.exists(real_path))
+
+        # Passing onboarding=True on an existing room must NEVER mark it onboarding or allow deletion!
+        enter_existing = c_attacker.post(
+            '/api/enter_room',
+            json={'phrase': real_phrase, 'confirm_create': True, 'onboarding': True},
+        ).get_json()
+        self.assertTrue(enter_existing['ok'])
+        self.assertFalse(enter_existing['is_onboarding'])
+        self.assertFalse(c_attacker.get('/state').get_json()['is_onboarding'])
+        end_existing = c_attacker.post('/api/end_onboarding').get_json()
+        self.assertFalse(end_existing['deleted'])
+        self.assertIsNotNone(web_app.room_manager.get_room(real_id))
+        self.assertTrue(os.path.exists(real_path))
+
+        # 2. Create a genuine onboarding room -> play quick solo -> end_onboarding deletes RAM + disk!
+        onb_phrase = 'amber river lantern maple breeze'
+        need_conf = c_onb.post(
+            '/api/enter_room',
+            json={'phrase': onb_phrase, 'confirm_create': False, 'onboarding': True},
+        ).get_json()
+        self.assertTrue(need_conf['needs_confirm'])
+
+        created = c_onb.post(
+            '/api/enter_room',
+            json={'phrase': onb_phrase, 'confirm_create': True, 'onboarding': True},
+        ).get_json()
+        self.assertTrue(created['ok'])
+        self.assertTrue(created['is_new'])
+        self.assertTrue(created['is_onboarding'])
+
+        onb_state = c_onb.get('/state').get_json()
+        onb_id = onb_state['room_id']
+        onb_path = room_file_path(web_app.room_manager.families_dir, onb_id)
+        self.assertTrue(onb_state['is_onboarding'])
+        self.assertTrue(os.path.exists(onb_path))
+
+        self.assertTrue(
+            c_onb.post('/quick_play', json={'name': 'Guest', 'bot_key': 'random'}).get_json()['ok']
+        )
+        end_res = c_onb.post('/api/end_onboarding').get_json()
+        self.assertTrue(end_res['ok'])
+        self.assertTrue(end_res['deleted'])
+        self.assertIsNone(web_app.room_manager.get_room(onb_id))
+        self.assertFalse(os.path.exists(onb_path))
+        self.assertEqual(c_onb.get('/state').status_code, 401)
+
+        # 3. Keep-this-room converts an onboarding room into a permanent room;
+        # abandoned onboarding rooms get removed from disk on idle eviction.
+        keep_phrase = 'bright cedar comet harbor meadow'
+        c_onb.post(
+            '/api/enter_room',
+            json={'phrase': keep_phrase, 'confirm_create': True, 'onboarding': True},
+        )
+        keep_id = c_onb.get('/state').get_json()['room_id']
+        keep_path = room_file_path(web_app.room_manager.families_dir, keep_id)
+        self.assertTrue(c_onb.post('/api/keep_onboarding_room').get_json()['ok'])
+        self.assertFalse(c_onb.get('/state').get_json()['is_onboarding'])
+        self.assertTrue(c_onb.post('/api/leave_room').get_json()['ok'])
+        self.assertTrue(os.path.exists(keep_path))
+
+        abandoned_phrase = 'silver forest teapot whisper canyon'
+        c_onb.post(
+            '/api/enter_room',
+            json={'phrase': abandoned_phrase, 'confirm_create': True, 'onboarding': True},
+        )
+        ab_id = c_onb.get('/state').get_json()['room_id']
+        ab_path = room_file_path(web_app.room_manager.families_dir, ab_id)
+        ab_room = web_app.room_manager.get_room(ab_id)
+        ab_room.last_active_at -= 2000.0
+        self.assertEqual(web_app.room_manager.evict_idle_rooms(max_idle_s=1800.0), 1)
+        self.assertFalse(os.path.exists(ab_path))
+      finally:
+        web_app.room_manager = orig_rm
+
 
 if __name__ == '__main__':
   unittest.main()

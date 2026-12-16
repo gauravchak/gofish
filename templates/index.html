@@ -252,13 +252,132 @@
       .box { padding: 11px 10px; margin: 8px auto; }
       .card { font-size: 20px; padding: 13px 9px; margin: 4px 3px; min-width: 38px; border-radius: 8px; }
       .card-sm { font-size: 16px; padding: 7px 7px; margin: 2px; min-width: 28px; }
+      .card-xs { font-size: 13px; padding: 4px 6px; margin: 2px; min-width: 22px; border-radius: 6px; }
       .status { font-size: 17px; }
       #nameInput { width: 155px; }
     }
     [hidden] { display: none !important; }
+
+    /* Onboarding, Rules Modal & UX Polish */
+    .btn-ghost {
+      background: rgba(255, 255, 255, 0.12); color: #f1faee;
+      border: 1px solid rgba(255, 255, 255, 0.22);
+    }
+    .btn-ghost:hover { background: rgba(255, 255, 255, 0.2); }
+    .btn-tour-cta {
+      background: linear-gradient(135deg, rgba(42, 157, 143, 0.38), rgba(233, 196, 106, 0.28));
+      color: #ffd166; border: 1.5px solid rgba(255, 209, 102, 0.65);
+      font-size: 14px; padding: 9px 15px; min-height: 38px; border-radius: 20px;
+    }
+    .btn-tour-cta:hover { background: rgba(255, 209, 102, 0.22); }
+    .gate-actions {
+      display: flex; justify-content: center; flex-wrap: wrap; gap: 8px;
+      margin: 0 0 14px;
+    }
+    .gate-notice {
+      background: rgba(82, 183, 136, 0.2); border: 1px solid rgba(149, 213, 178, 0.5);
+      color: #d8f3dc; border-radius: 10px; padding: 9px 12px; margin-bottom: 12px;
+      font-size: 14px; line-height: 1.35;
+    }
+    .lobby-section-label {
+      font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em;
+      color: #a8dadc; font-weight: 700; margin-bottom: 6px;
+    }
+    .helper-note { font-size: 12px; color: #a8dadc; margin-top: 4px; line-height: 1.35; }
+    .hand-cue {
+      font-size: 12px; color: #95d5b2; margin: 4px 0 2px; min-height: 16px;
+    }
+    .onb-pill {
+      display: inline-block; background: rgba(255, 209, 102, 0.2);
+      border: 1px solid rgba(255, 209, 102, 0.5); color: #ffd166;
+      border-radius: 12px; padding: 2px 8px; font-size: 11px; font-weight: 700;
+    }
+
+    /* Rules Quick-Reference Modal */
+    .modal-backdrop {
+      position: fixed; inset: 0; z-index: 105;
+      background: rgba(5, 16, 13, 0.76); backdrop-filter: blur(4px);
+      display: flex; align-items: center; justify-content: center; padding: 14px;
+    }
+    .rules-dialog {
+      width: min(500px, 100%); max-height: 86dvh; overflow-y: auto;
+      background: #143a2f; color: #f1faee; text-align: left;
+      border: 1.5px solid rgba(255, 209, 102, 0.45); border-radius: 16px;
+      padding: 18px 16px; box-shadow: 0 18px 42px rgba(0, 0, 0, 0.55);
+    }
+    .rules-dialog h3 { margin: 0 0 10px; color: #ffd166; font-size: 19px; }
+    .rules-block {
+      background: rgba(0, 0, 0, 0.24); border-radius: 11px;
+      padding: 10px 12px; margin: 10px 0; font-size: 14px; line-height: 1.45;
+    }
+    .rules-block strong { color: #ffd166; }
+
+    /* Slack-Style Spotlight & Coachmark Tour */
+    .tour-spotlight {
+      position: fixed; z-index: 88; pointer-events: none;
+      border: 2.5px solid #ffd166; border-radius: 14px;
+      box-shadow: 0 0 0 9999px rgba(4, 15, 12, 0.56), 0 0 22px rgba(255, 209, 102, 0.55);
+    }
+    .tour-card {
+      position: fixed; left: 50%; transform: translateX(-50%);
+      bottom: calc(12px + env(safe-area-inset-bottom));
+      z-index: 95; width: min(520px, calc(100vw - 20px));
+      background: #103229; color: #f1faee; text-align: left;
+      border: 1.5px solid #ffd166; border-radius: 16px;
+      padding: 14px 16px; box-shadow: 0 16px 38px rgba(0, 0, 0, 0.62);
+    }
+    .tour-card.tour-top {
+      bottom: auto; top: calc(58px + env(safe-area-inset-top));
+    }
+    .tour-card.tour-center {
+      bottom: auto; top: 50%; transform: translate(-50%, -50%);
+    }
+    .tour-head {
+      display: flex; justify-content: space-between; align-items: center; gap: 8px;
+      margin-bottom: 6px;
+    }
+    .tour-step-pill {
+      font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.04em;
+      background: rgba(255, 209, 102, 0.2); color: #ffd166;
+      padding: 3px 9px; border-radius: 10px;
+    }
+    .tour-title { font-size: 17px; font-weight: 800; color: #fff; margin: 2px 0 6px; }
+    .tour-body { font-size: 14px; line-height: 1.45; color: #d8f3dc; }
+    .tour-body strong { color: #ffd166; }
+    .tour-examples {
+      display: flex; flex-wrap: wrap; gap: 10px; margin: 8px 0 2px;
+      padding: 8px 10px; background: rgba(0, 0, 0, 0.24); border-radius: 10px;
+      font-size: 12px; color: #a8dadc; align-items: center;
+    }
+    .tour-actions {
+      display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap;
+      gap: 8px; margin-top: 12px;
+    }
+    .tour-mini-bar {
+      position: fixed; left: 50%; transform: translateX(-50%);
+      bottom: calc(10px + env(safe-area-inset-bottom));
+      z-index: 92; width: min(560px, calc(100vw - 16px));
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      background: rgba(16, 50, 41, 0.96); backdrop-filter: blur(8px);
+      border: 1.5px solid rgba(255, 209, 102, 0.6); border-radius: 14px;
+      padding: 8px 12px; box-shadow: 0 10px 26px rgba(0, 0, 0, 0.48);
+      text-align: left; font-size: 13px; color: #d8f3dc;
+    }
+    .tour-mini-bar.tour-mini-top {
+      bottom: auto; top: calc(58px + env(safe-area-inset-top));
+    }
+    .tour-mini-btn {
+      font-size: 12px; min-height: 32px; padding: 5px 10px; margin: 0; flex-shrink: 0;
+    }
+    body.tour-active #gamePane {
+      padding-bottom: calc(96px + env(safe-area-inset-bottom));
+    }
+    body.gate-locked #segTabs, body.gate-locked #datasetBadge {
+      display: none !important;
+    }
   </style>
 </head>
-<body>
+<body class="gate-locked">
   <div id="appShell" class="app-shell">
     <!-- STICKY TOP BAR: Brand + Seamless Game/Chat Toggle + Stop -->
     <header class="top-bar">
@@ -269,7 +388,7 @@
         <a href="/league" class="lab-link">🧪 Lab</a>
       </div>
 
-      <nav class="seg-tabs" role="tablist" aria-label="Game or Chat">
+      <nav id="segTabs" class="seg-tabs" role="tablist" aria-label="Game or Chat">
         <button id="tabGameBtn" type="button" class="seg-btn seg-active" onclick="switchTab('game')">
           🃏 Game <span id="turnTabDot" class="turn-dot" hidden></span>
         </button>
@@ -279,6 +398,7 @@
       </nav>
 
       <div style="display: flex; align-items: center; gap: 4px; flex-shrink: 0;">
+        <button id="rulesHelpBtn" type="button" class="mute-btn" title="How to Play" onclick="openRulesModal()">📖</button>
         <button id="muteBtn" type="button" class="mute-btn" title="Toggle sound" onclick="toggleSoundMute()">🔊</button>
         <button id="stopGameBtn" type="button" class="btn-stop-inline" style="display: none;" onclick="confirmStopGame()">Stop</button>
       </div>
@@ -292,15 +412,21 @@
       <section id="gamePane" class="pane pane-active" aria-hidden="false">
         <!-- PASSPHRASE GATE (Shown until family room is unlocked) -->
         <div id="gateBox" class="box" style="margin-top: 14px; padding: 18px 14px;">
-          <h3 style="margin-top: 2px; font-size: 22px;">🔐 Family Room</h3>
-          <p style="font-size: 16px; line-height: 1.4; color: #a8dadc; margin: 6px 0 14px;">
-            Enter your 20+ character family secret phrase.
+          <div id="gateNotice" class="gate-notice" hidden></div>
+          <h3 style="margin-top: 2px; margin-bottom: 6px; font-size: 22px;">🔐 Family Room</h3>
+          <p style="font-size: 15px; line-height: 1.45; color: #a8dadc; margin: 0 0 12px;">
+            Play 2–4 player Two-Sets-of-3 with family or AI bots. Enter a shared secret phrase to open your private encrypted room — no accounts needed.
           </p>
-          <div style="display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; align-items: center;">
-            <input type="password" id="phraseInput" placeholder="e.g. Two roads diverged in a yellow wood" autocomplete="off" style="width: min(360px, 92%); font-size: 16px; padding: 12px 14px;" oninput="updatePhraseCount()" onkeydown="if(event.key==='Enter') submitEnterRoom(false)">
-            <button type="button" id="togglePhraseBtn" class="btn-blue" style="padding: 11px 14px; font-size: 15px;" onclick="togglePhraseVisibility()">Show</button>
+          <div class="gate-actions">
+            <button type="button" id="whatsThisBtn" class="btn-tour-cta" onclick="startOnboardingTour()">✨ What's this? (Guided Tour)</button>
+            <button type="button" id="gateRulesBtn" class="btn-ghost" style="font-size: 14px; padding: 9px 14px; min-height: 38px; border-radius: 20px;" onclick="openRulesModal()">📖 How to Play</button>
+          </div>
+          <div id="phraseRow" style="display: flex; gap: 6px; justify-content: center; flex-wrap: wrap; align-items: center;">
+            <input type="text" id="phraseInput" placeholder="e.g. sunny river lantern maple (20+ chars)" autocomplete="off" autocapitalize="none" spellcheck="false" style="width: min(340px, 100%); font-size: 16px; padding: 12px 14px;" oninput="updatePhraseCount()" onkeydown="if(event.key==='Enter') submitEnterRoom(false)">
+            <button type="button" id="randomPhraseBtn" class="btn-blue" style="padding: 11px 13px; font-size: 14px;" onclick="fillRandomPhrase()" title="Generate a memorable random 20+ character phrase">🎲 Random</button>
           </div>
           <div id="phraseCount" style="font-size: 14px; color: #a8dadc; margin-top: 6px;">0 / 20+ characters</div>
+          <div style="font-size: 12px; color: #a8dadc; margin-top: 3px;">Share the exact phrase with family to meet at the same table.</div>
           <label style="display: inline-flex; align-items: center; gap: 8px; font-size: 15px; color: #d8f3dc; margin-top: 10px; cursor: pointer;">
             <input type="checkbox" id="rememberPhraseChk" style="width: 18px; height: 18px; margin: 0;"> Remember on this device
           </label>
@@ -317,7 +443,10 @@
 
         <!-- FAMILY ROOM BAR (Shown once unlocked) -->
         <div id="familyRoomBar" style="display: none; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; padding: 6px 10px; background: rgba(0,0,0,0.22); border-radius: 10px; font-size: 13px;">
-          <span style="color: #a8dadc;">🏠 Private Family Room</span>
+          <span style="color: #a8dadc; display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+            <span>🏠 Private Family Room</span>
+            <span id="onboardingRoomBadge" class="onb-pill" hidden>🎓 Practice Room</span>
+          </span>
           <div style="display: flex; gap: 6px; align-items: center;">
             <button type="button" id="switchFamilyBtn" class="btn-red" style="padding: 5px 12px; font-size: 13px; margin: 0;" onclick="leaveFamilyRoom()">Switch Family</button>
           </div>
@@ -325,26 +454,32 @@
 
         <!-- LOBBY VIEW (Shown before game starts) -->
         <div id="lobbyBox" class="box" style="display: none;">
-          <h3 style="margin-top: 4px;">Game Lobby (Yet to Start)</h3>
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
+            <h3 style="margin: 4px 0;">Game Lobby (Yet to Start)</h3>
+            <button type="button" class="btn-mini" onclick="openRulesModal()">📖 How to Play</button>
+          </div>
           <p id="lobbyInfo" style="margin: 6px 0;">Players joined: 0 / 4</p>
           <div id="lobbyRoster" class="roster"></div>
           <p id="myIdentity" style="font-size: 17px; color: #ffd166; margin: 8px 0;"></p>
           <div id="leaveLobbyWrap" style="display: none; margin-bottom: 6px;">
             <button id="leaveLobbyBtn" type="button" class="btn-mini" onclick="post('/leave_lobby')">Leave Lobby</button>
           </div>
-          <div id="joinControls">
-            <select id="nameSelect" style="display: none;" onchange="onNameSelectChange()"></select>
-            <input type="text" id="nameInput" placeholder="Enter your name" maxlength="20">
-            <button id="joinBtn" class="btn-green" onclick="joinWithName()">Join Game</button>
-          </div>
-          <div id="lobbyHint" class="hint"></div>
+          <div id="quickPlayPanel">
+            <div id="joinControls">
+              <select id="nameSelect" style="display: none;" onchange="onNameSelectChange()"></select>
+              <input type="text" id="nameInput" placeholder="Enter your name" maxlength="20">
+              <button id="joinBtn" class="btn-green" onclick="joinWithName()">Join Game</button>
+            </div>
+            <div id="lobbyHint" class="hint"></div>
 
-          <div class="bot-panel">
-            <div style="font-size: 14px; color: #a8dadc; margin-bottom: 6px;">🤖 Play with a Computer Player</div>
-            <select id="botSelect"></select>
-            <div>
-              <button id="addBotBtn" class="btn-blue" onclick="addBot()">+ Add Computer</button>
-              <button id="quickPlayBtn" class="btn-gold" onclick="quickPlaySolo()">Quick Play Solo</button>
+            <div class="bot-panel">
+              <div class="lobby-section-label">🤖 Solo or Computer Opponents</div>
+              <select id="botSelect"></select>
+              <div class="helper-note">Auto-Match starts new players against a friendly starter bot.</div>
+              <div style="margin-top: 6px;">
+                <button id="addBotBtn" class="btn-blue" onclick="addBot()">+ Add Computer</button>
+                <button id="quickPlayBtn" class="btn-gold" onclick="quickPlaySolo()">⚡ Quick Play Solo</button>
+              </div>
             </div>
           </div>
 
@@ -407,7 +542,7 @@
             </div>
             <div id="dealAnalysisBox" class="analysis-box" style="display: none;"></div>
 
-            <div style="margin: 14px 0 6px;">
+            <div id="drawPilesRow" style="display: inline-block; margin: 14px 0 6px; padding: 4px 6px; border-radius: 12px;">
               <div id="hiddenDeckCard" class="card deck" onclick="post('/draw', {source: 'T'})">
                 Hidden<br><span id="deckCount" style="font-size:13px;"></span>
               </div>
@@ -417,6 +552,7 @@
 
           <div class="box" id="myHandBox">
             <div id="handPrompt" style="font-size: 14px;">Your Hand (Tap a card to move it to the front of your hand):</div>
+            <div id="handCue" class="hand-cue" hidden></div>
             <div id="hand"></div>
             <div class="hand-tools">
               <button type="button" class="btn-mini" onclick="post('/sort_hand', {mode: 'rank'})">↕ Sort Rank</button>
@@ -431,6 +567,7 @@
                 <select id="coachBotSelect" style="font-size: 13px; padding: 6px 8px; max-width: 210px;"></select>
                 <button type="button" id="phoneFriendBtn" class="btn-blue" style="font-size: 13px; padding: 7px 12px; margin: 0;" onclick="askBotCoach()">📞 Phone a Friend</button>
               </div>
+              <div class="helper-note">Ask an AI bot what it would draw or discard right now.</div>
               <div id="coachAdviceBox" style="display: none; margin-top: 8px; padding: 10px; border-radius: 10px; background: rgba(0,0,0,0.28); text-align: left; font-size: 13px;"></div>
             </div>
           </div>
@@ -491,14 +628,84 @@
     </main>
   </div>
 
+  <!-- HOW TO PLAY & VISUAL LEGEND MODAL -->
+  <div id="rulesModal" class="modal-backdrop" hidden onclick="if(event.target===this) closeRulesModal()">
+    <div class="rules-dialog" role="dialog" aria-modal="true" aria-labelledby="rulesModalTitle">
+      <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
+        <h3 id="rulesModalTitle">📖 How to Play Family Rummy</h3>
+        <button type="button" class="btn-mini" onclick="closeRulesModal()">✕ Close</button>
+      </div>
+      <div class="rules-block">
+        <strong>Goal:</strong> Be the first player whose <strong>6 cards</strong> form <strong>two sets of 3</strong>:
+        <div style="margin-top: 8px;">
+          <div style="margin-bottom: 6px;">
+            <span style="color: #a8dadc;">3 of a kind:</span>
+            <span class="card card-xs red">9♥</span><span class="card card-xs red">9♦</span><span class="card card-xs">9♠</span>
+          </div>
+          <div>
+            <span style="color: #a8dadc;">Suited run:</span>
+            <span class="card card-xs">4♣</span><span class="card card-xs">5♣</span><span class="card card-xs">6♣</span>
+            <span style="font-size: 12px; color: #a8dadc;">(Q-K-A counts; K-A-2 doesn't)</span>
+          </div>
+        </div>
+      </div>
+      <div class="rules-block">
+        <strong>On Your Turn (2 steps):</strong>
+        <ol style="margin: 6px 0 0 18px; padding: 0;">
+          <li><strong>Draw 1 card</strong> from the face-down <strong>Hidden</strong> deck or face-up <strong>Shown</strong> pile.</li>
+          <li><strong>Put 1 card down</strong> onto Shown to return to 6 cards.<br>
+            <span style="font-size: 12px; color: #a8dadc;">House rule: if you picked from Shown, you can't put that exact same card right back down on the same turn.</span>
+          </li>
+        </ol>
+      </div>
+      <div class="rules-block">
+        <strong>Helpful Visual Cues:</strong>
+        <div style="display: flex; flex-direction: column; gap: 6px; margin-top: 6px; font-size: 13px;">
+          <div><span class="card card-xs card-in-set">4♣</span> <strong>Green underline</strong> = part of a valid 3-card set</div>
+          <div><span class="card card-xs card-new">9♠</span> <strong>Gold glow</strong> = card you just drew this turn</div>
+          <div><span class="card card-xs card-locked red">K♥</span> <strong>Dashed border</strong> = picked from Shown (locked this turn)</div>
+        </div>
+      </div>
+      <div class="rules-block" style="font-size: 13px; color: #d8f3dc;">
+        <strong>Tips:</strong> Tap any card while waiting to move it to the front, use <strong>Sort Rank / Suit</strong>, or tap <strong>📞 Phone a Friend</strong> on your turn for AI bot advice.
+      </div>
+      <div style="display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; margin-top: 12px;">
+        <button id="rulesStartTourBtn" type="button" class="btn-tour-cta" onclick="closeRulesModal(); startOnboardingTour();">✨ Start Interactive Tour</button>
+        <button type="button" class="btn-gold" style="margin: 0;" onclick="closeRulesModal()">Got It</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- SLACK-STYLE ONBOARDING SPOTLIGHT & COACHMARK -->
+  <div id="tourSpotlightRing" class="tour-spotlight" hidden></div>
+  <div id="tourCard" class="tour-card" hidden role="dialog" aria-live="polite">
+    <div class="tour-head">
+      <span id="tourStepBadge" class="tour-step-pill">Tour</span>
+      <button id="tourExitBtn" type="button" class="btn-mini" onclick="exitOnboardingTour(true)">Exit Tour</button>
+    </div>
+    <div id="tourTitle" class="tour-title"></div>
+    <div id="tourBody" class="tour-body"></div>
+    <div id="tourExamples" class="tour-examples" hidden></div>
+    <div id="tourActions" class="tour-actions"></div>
+  </div>
+  <div id="tourMiniBar" class="tour-mini-bar" hidden>
+    <span id="tourMiniText">🎓 Practice session active</span>
+    <div style="display: flex; gap: 6px; flex-shrink: 0;">
+      <button id="tourMiniFinishBtn" type="button" class="btn-red tour-mini-btn" onclick="exitOnboardingTour(true)">End &amp; Delete</button>
+    </div>
+  </div>
+
   <script>
     const queryStr = '';
     const NEW_PLAYER_OPTION = '__NEW__';
     const SAVED_PHRASE_KEY = 'gofish_saved_family_phrase_v1';
     const SOUND_MUTE_KEY = 'gofish_sound_muted_v1';
     const TWO_TAP_KEY = 'gofish_two_tap_discard_v1';
+    const TOUR_STORAGE_KEY = 'gofish_tour_state_v1';
     let activePhrase = '';
     let isRoomUnlocked = false;
+    let isOnboardingRoom = false;
+    let stateEpoch = 0;
     let wasMyTurn = false;
     let isSoundMuted = false;
     let twoTapDiscard = false;
@@ -678,6 +885,9 @@
         scrollChatToBottom(false);
       } else {
         document.getElementById('chatInput').blur();
+      }
+      if (typeof tourState !== 'undefined' && tourState.active) {
+        syncTourPosition(currentTourTargetId, currentTourCenterWhenNone);
       }
     }
 
@@ -1599,20 +1809,515 @@
       document.getElementById('gateHint').innerText = '';
     }
 
-    function togglePhraseVisibility() {
-      const inp = document.getElementById('phraseInput');
-      const btn = document.getElementById('togglePhraseBtn');
-      if (inp.type === 'password') {
-        inp.type = 'text';
-        btn.innerText = 'Hide';
-      } else {
-        inp.type = 'password';
-        btn.innerText = 'Show';
+    const PHRASE_WORD_BUCKETS = [
+      ['amber', 'bright', 'calm', 'clever', 'coral', 'crimson', 'gentle', 'golden', 'happy', 'hidden', 'lively', 'lucky', 'mellow', 'misty', 'quiet', 'silver', 'sunny', 'velvet', 'warm', 'wild'],
+      ['canyon', 'cedar', 'clover', 'forest', 'garden', 'harbor', 'island', 'meadow', 'ocean', 'orchard', 'pebble', 'prairie', 'river', 'summit', 'valley', 'willow', 'brook', 'glade', 'ridge', 'lagoon'],
+      ['beacon', 'cabin', 'comet', 'compass', 'copper', 'lantern', 'maple', 'melody', 'mosaic', 'otter', 'paddle', 'puzzle', 'rocket', 'saddle', 'sketch', 'teapot', 'ticket', 'tulip', 'violin', 'window'],
+      ['breeze', 'candle', 'castle', 'creek', 'drift', 'feather', 'spark', 'trail', 'voyage', 'whisper', 'wonder', 'bloom', 'chase', 'dance', 'glider', 'harvest', 'journey', 'ripple', 'shelter', 'sunset']
+    ];
+
+    function randomInt(max) {
+      if (window.crypto && window.crypto.getRandomValues) {
+        const arr = new Uint32Array(1);
+        window.crypto.getRandomValues(arr);
+        return arr[0] % max;
       }
+      return Math.floor(Math.random() * max);
+    }
+
+    function generateMemorablePhrase() {
+      for (let attempt = 0; attempt < 8; attempt++) {
+        const words = PHRASE_WORD_BUCKETS.map((b) => b[randomInt(b.length)]);
+        const phrase = words.join(' ');
+        if (phrase.length >= 20 && new Set(phrase).size >= 6) return phrase;
+      }
+      return 'sunny river lantern maple';
+    }
+
+    function fillRandomPhrase() {
+      const phrase = generateMemorablePhrase();
+      const inp = document.getElementById('phraseInput');
+      inp.value = phrase;
+      updatePhraseCount();
+      if (tourState.active) {
+        tourState.phrase = phrase;
+        saveTourState();
+      }
+      const notice = document.getElementById('gateNotice');
+      if (notice) notice.hidden = true;
+    }
+
+    function openRulesModal() {
+      const tourBtn = document.getElementById('rulesStartTourBtn');
+      if (tourBtn) tourBtn.style.display = (!isRoomUnlocked && !tourState.active) ? 'inline-block' : 'none';
+      document.getElementById('rulesModal').hidden = false;
+    }
+
+    function closeRulesModal() {
+      document.getElementById('rulesModal').hidden = true;
+    }
+
+    // --- Slack-Style Full-Session Onboarding Tour ---
+    let tourState = {active: false, step: null, phrase: '', createdRoom: false, completedGameId: '', prefilledName: false};
+    let lastTourData = null;
+    let lastScrolledTourKey = '';
+    let lastTourRenderKey = '';
+    let currentTourTargetId = null;
+    let currentTourCenterWhenNone = false;
+    try {
+      const savedTour = sessionStorage.getItem(TOUR_STORAGE_KEY);
+      if (savedTour) {
+        const parsed = JSON.parse(savedTour);
+        if (parsed && parsed.active) {
+          tourState = {
+            active: true,
+            step: parsed.step || 'welcome',
+            phrase: parsed.phrase || '',
+            createdRoom: Boolean(parsed.createdRoom),
+            completedGameId: parsed.completedGameId || '',
+            prefilledName: Boolean(parsed.prefilledName),
+          };
+        }
+      }
+    } catch (e) {}
+
+    function saveTourState() {
+      try {
+        if (tourState.active) {
+          sessionStorage.setItem(TOUR_STORAGE_KEY, JSON.stringify(tourState));
+        } else {
+          sessionStorage.removeItem(TOUR_STORAGE_KEY);
+        }
+      } catch (e) {}
+    }
+
+    function clearGateNotice() {
+      const el = document.getElementById('gateNotice');
+      if (el) {
+        el.hidden = true;
+        el.innerText = '';
+      }
+    }
+
+    function showGateNotice(msg) {
+      const el = document.getElementById('gateNotice');
+      if (el && msg) {
+        el.innerText = msg;
+        el.hidden = false;
+      }
+    }
+
+    function startOnboardingTour() {
+      clearGateNotice();
+      lastScrolledTourKey = '';
+      tourState = {
+        active: true,
+        step: 'welcome',
+        phrase: '',
+        createdRoom: false,
+        completedGameId: '',
+        prefilledName: false,
+      };
+      saveTourState();
+      renderTour(lastTourData);
+    }
+
+    function setTourStep(nextStep) {
+      tourState.step = nextStep;
+      if (nextStep === 'phrase') {
+        const inp = document.getElementById('phraseInput');
+        if (!tourState.phrase || inp.value.trim().length < 20) {
+          const phrase = generateMemorablePhrase();
+          tourState.phrase = phrase;
+          inp.value = phrase;
+          updatePhraseCount();
+        }
+        const chk = document.getElementById('rememberPhraseChk');
+        if (chk) chk.checked = false;
+      }
+      saveTourState();
+      renderTour(lastTourData);
+    }
+
+    async function exitOnboardingTour(showNotice = true) {
+      stateEpoch += 1;
+      const hadRoom = isOnboardingRoom || tourState.createdRoom;
+      const tourPhrase = tourState.phrase;
+      tourState = {active: false, step: null, phrase: '', createdRoom: false, completedGameId: '', prefilledName: false};
+      lastScrolledTourKey = '';
+      saveTourState();
+      hideTourUI();
+
+      if (hadRoom) {
+        clearLocalChat();
+        activePhrase = '';
+        isOnboardingRoom = false;
+        try { localStorage.removeItem(SAVED_PHRASE_KEY); } catch (e) {}
+        try {
+          await fetch('/api/end_onboarding', {method: 'POST'});
+        } catch (e) {}
+        const inp = document.getElementById('phraseInput');
+        if (inp) inp.value = '';
+        updatePhraseCount();
+        showGate();
+        if (showNotice) {
+          showGateNotice('✅ Practice room deleted! Enter your family phrase — or tap 🎲 Random to create a new room.');
+        }
+      } else {
+        const inp = document.getElementById('phraseInput');
+        if (inp && tourPhrase && inp.value === tourPhrase) {
+          inp.value = '';
+          updatePhraseCount();
+        }
+        document.getElementById('confirmCreateBox').style.display = 'none';
+      }
+    }
+
+    async function keepOnboardingRoom() {
+      try {
+        await fetch('/api/keep_onboarding_room', {method: 'POST'});
+      } catch (e) {}
+      isOnboardingRoom = false;
+      document.getElementById('onboardingRoomBadge').hidden = true;
+      tourState = {active: false, step: null, phrase: '', createdRoom: false, completedGameId: '', prefilledName: false};
+      saveTourState();
+      hideTourUI();
+      refresh();
+    }
+
+    function dismissTourCompletion() {
+      if (lastTourData && lastTourData.game_id) {
+        tourState.completedGameId = lastTourData.game_id;
+      }
+      tourState.step = 'playing';
+      saveTourState();
+      renderTour(lastTourData);
+    }
+
+    function hideTourUI() {
+      document.body.classList.remove('tour-active');
+      lastTourRenderKey = '';
+      currentTourTargetId = null;
+      currentTourCenterWhenNone = false;
+      document.getElementById('tourSpotlightRing').hidden = true;
+      document.getElementById('tourCard').hidden = true;
+      document.getElementById('tourMiniBar').hidden = true;
+    }
+
+    function makeTourBtn(label, cls, onClick) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = cls;
+      b.style.margin = '0';
+      b.innerText = label;
+      b.onclick = onClick;
+      return b;
+    }
+
+    function syncTourPosition(targetId, centerWhenNone = false) {
+      const ring = document.getElementById('tourSpotlightRing');
+      const card = document.getElementById('tourCard');
+      const mini = document.getElementById('tourMiniBar');
+      if (mini && !mini.hidden) {
+        mini.classList.toggle('tour-mini-top', activeTab === 'chat');
+      }
+      if (card.hidden) {
+        ring.hidden = true;
+        return;
+      }
+      const target = (targetId && activeTab === 'game') ? document.getElementById(targetId) : null;
+      const visible = target && target.offsetParent !== null && getComputedStyle(target).visibility !== 'hidden';
+      if (!visible) {
+        ring.hidden = true;
+        card.classList.remove('tour-top');
+        card.classList.toggle('tour-center', Boolean(centerWhenNone));
+        return;
+      }
+
+      card.classList.remove('tour-center');
+      const scrollKey = `${tourState.step}:${targetId}`;
+      if (lastScrolledTourKey !== scrollKey) {
+        lastScrolledTourKey = scrollKey;
+        try {
+          target.scrollIntoView({behavior: 'auto', block: 'center'});
+        } catch (e) {}
+      }
+
+      const rect = target.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) {
+        ring.hidden = true;
+        return;
+      }
+      const pad = 6;
+      const top = Math.max(4, rect.top - pad);
+      const left = Math.max(4, rect.left - pad);
+      const width = Math.min(window.innerWidth - left - 4, rect.width + pad * 2);
+      const height = Math.min(window.innerHeight - top - 4, rect.height + pad * 2);
+      ring.style.top = `${top}px`;
+      ring.style.left = `${left}px`;
+      ring.style.width = `${width}px`;
+      ring.style.height = `${height}px`;
+      ring.hidden = false;
+
+      // Flip coachmark card to whichever side of the spotlighted target has room
+      const cardHeight = card.offsetHeight || 200;
+      const spaceAbove = rect.top - 56;
+      const spaceBelow = window.innerHeight - rect.bottom - 12;
+      const wouldOverlapBottom = rect.bottom > (window.innerHeight - cardHeight - 24);
+      const useTop = wouldOverlapBottom && spaceAbove > spaceBelow && spaceAbove > 90;
+      card.classList.toggle('tour-top', Boolean(useTop));
+    }
+
+    function syncTourWithGameState(data) {
+      if (!data) return;
+      if (data.is_onboarding && !tourState.active) {
+        tourState = {
+          active: true,
+          step: data.winner ? 'complete' : (data.started ? 'playing' : 'lobby'),
+          phrase: activePhrase || '',
+          createdRoom: true,
+          completedGameId: '',
+          prefilledName: false,
+        };
+        saveTourState();
+      }
+      if (!tourState.active) return;
+
+      if (!data.started) {
+        if (['welcome', 'phrase', 'enter_room', 'confirm_create', 'goal_hand', 'draw_turn', 'discard_turn'].includes(tourState.step)) {
+          tourState.step = 'lobby';
+          saveTourState();
+        }
+        if (tourState.step === 'lobby' && !tourState.prefilledName) {
+          const inp = document.getElementById('nameInput');
+          const sel = document.getElementById('nameSelect');
+          if (inp && sel && sel.style.display === 'none' && data.my_player === null) {
+            if (!inp.value.trim() && document.activeElement !== inp) {
+              inp.value = 'Guest';
+            }
+            tourState.prefilledName = true;
+            saveTourState();
+          }
+        }
+        return;
+      }
+
+      const isMyTurn = Boolean(!data.winner && data.turn === data.my_player);
+      if (data.winner) {
+        if (tourState.completedGameId !== data.game_id && tourState.step !== 'complete') {
+          tourState.step = 'complete';
+          saveTourState();
+        }
+        return;
+      }
+
+      if (tourState.step === 'lobby' || tourState.step === 'complete') {
+        tourState.step = 'goal_hand';
+        saveTourState();
+      } else if (tourState.step === 'goal_hand' && isMyTurn && data.phase === 'DISCARD') {
+        tourState.step = 'discard_turn';
+        saveTourState();
+      } else if (tourState.step === 'draw_turn' && isMyTurn && data.phase === 'DISCARD') {
+        tourState.step = 'discard_turn';
+        saveTourState();
+      } else if (tourState.step === 'discard_turn' && (!isMyTurn || data.phase === 'DRAW')) {
+        tourState.step = 'playing';
+        saveTourState();
+      }
+    }
+
+    function renderTour(data) {
+      lastTourData = data || lastTourData;
+      if (!tourState.active) {
+        hideTourUI();
+        return;
+      }
+      document.body.classList.add('tour-active');
+
+      const card = document.getElementById('tourCard');
+      const mini = document.getElementById('tourMiniBar');
+      const ring = document.getElementById('tourSpotlightRing');
+
+      if (tourState.step === 'playing') {
+        card.hidden = true;
+        ring.hidden = true;
+        mini.hidden = false;
+        currentTourTargetId = null;
+        currentTourCenterWhenNone = false;
+        lastTourRenderKey = 'playing';
+        const d = lastTourData;
+        const miniText = document.getElementById('tourMiniText');
+        if (!d || !d.started) {
+          miniText.innerText = '🎓 Practice room ready — start another game or finish & delete anytime.';
+        } else if (d.turn !== d.my_player) {
+          miniText.innerText = '🤖 Bot turn… Tap cards in your hand to organize while waiting!';
+        } else if ((d.complete_set_indices || []).length >= 3) {
+          miniText.innerText = '✅ You have 1 set (green underline)! Build 1 more set of 3 to win.';
+        } else if ((d.discard_pile || []).length > 2) {
+          miniText.innerText = '💡 Your turn! Check Shown or Buried Discard Pile for dead cards.';
+        } else {
+          miniText.innerText = '🎮 Play out the hand! Try 📞 Phone a Friend or 💬 Chat anytime.';
+        }
+        mini.classList.toggle('tour-mini-top', activeTab === 'chat');
+        return;
+      }
+
+      mini.hidden = true;
+      card.hidden = false;
+
+      const d = lastTourData || {};
+      const hasLocked = Boolean(d.forbidden_discard_idx !== null && d.forbidden_discard_idx !== undefined);
+      const shownLbl = d.shown || 'Shown';
+      const renderKey = JSON.stringify({
+        step: tourState.step,
+        created: isOnboardingRoom || tourState.createdRoom,
+        shown: tourState.step === 'draw_turn' ? shownLbl : '',
+        locked: tourState.step === 'discard_turn' ? hasLocked : false,
+        winner: tourState.step === 'complete' ? (d.winner || '') : '',
+        myName: tourState.step === 'complete' ? (d.my_name || '') : '',
+        phase: tourState.step === 'goal_hand' ? (d.phase || '') : '',
+      });
+      if (renderKey === lastTourRenderKey) {
+        syncTourPosition(currentTourTargetId, currentTourCenterWhenNone);
+        return;
+      }
+      lastTourRenderKey = renderKey;
+
+      const stepBadge = document.getElementById('tourStepBadge');
+      const titleEl = document.getElementById('tourTitle');
+      const bodyEl = document.getElementById('tourBody');
+      const exEl = document.getElementById('tourExamples');
+      const actEl = document.getElementById('tourActions');
+      const exitBtn = document.getElementById('tourExitBtn');
+
+      exEl.hidden = true;
+      exEl.innerHTML = '';
+      actEl.innerHTML = '';
+      exitBtn.innerText = (isOnboardingRoom || tourState.createdRoom) ? 'Delete & Exit' : 'Exit Tour';
+
+      let targetId = null;
+      let centerWhenNone = false;
+
+      if (tourState.step === 'welcome') {
+        stepBadge.innerText = 'Welcome Tour';
+        titleEl.innerText = '🃏 Welcome to Family Rummy!';
+        bodyEl.innerHTML =
+          'Play fast 2–4 player <strong>Two-Sets-of-3</strong> with family or AI bots. ' +
+          'No logins or emails — every room is protected by a shared secret phrase.<br><br>' +
+          'This tour will create a <strong>temporary practice room</strong> with a random phrase, walk through playing a full hand, and <strong>delete the practice room</strong> when you finish.';
+        centerWhenNone = true;
+        actEl.appendChild(makeTourBtn('Cancel', 'btn-mini', () => exitOnboardingTour(false)));
+        actEl.appendChild(makeTourBtn('Start Tour →', 'btn-gold', () => setTourStep('phrase')));
+      } else if (tourState.step === 'phrase') {
+        stepBadge.innerText = 'Step 1 of 6';
+        titleEl.innerText = 'Pick a Random Secret Phrase';
+        bodyEl.innerHTML =
+          'We generated a random 20+ character phrase for your practice room. ' +
+          'In real play, choose any memorable phrase and text it to family so everyone joins the same private table.';
+        targetId = 'phraseRow';
+        actEl.appendChild(makeTourBtn('🎲 New Phrase', 'btn-blue', () => { fillRandomPhrase(); }));
+        actEl.appendChild(makeTourBtn('Next →', 'btn-gold', () => setTourStep('enter_room')));
+      } else if (tourState.step === 'enter_room') {
+        stepBadge.innerText = 'Step 2 of 6';
+        titleEl.innerText = 'Open Your Practice Room';
+        bodyEl.innerHTML =
+          'Tap <strong>Enter Family Room</strong> below to unlock this phrase. ' +
+          'Because no room exists for it yet, you\'ll be asked once to confirm creating it.';
+        targetId = 'enterRoomBtn';
+        actEl.appendChild(makeTourBtn('← Back', 'btn-mini', () => setTourStep('phrase')));
+        const hint = document.createElement('span');
+        hint.style.cssText = 'font-size: 12px; color: #ffd166; font-weight: 700;';
+        hint.innerText = '👆 Tap Enter Family Room';
+        actEl.appendChild(hint);
+      } else if (tourState.step === 'confirm_create') {
+        stepBadge.innerText = 'Step 2 of 6';
+        titleEl.innerText = 'Confirm New Room';
+        bodyEl.innerHTML =
+          'That extra check stops typos from accidentally creating a blank room. ' +
+          'Tap <strong>Create Room</strong> to create your temporary encrypted table!';
+        targetId = 'confirmCreateBtn';
+        const hint = document.createElement('span');
+        hint.style.cssText = 'font-size: 12px; color: #ffd166; font-weight: 700;';
+        hint.innerText = '👆 Tap Create Room';
+        actEl.appendChild(hint);
+      } else if (tourState.step === 'lobby') {
+        stepBadge.innerText = 'Step 3 of 6';
+        titleEl.innerText = 'Welcome to the Family Lobby!';
+        bodyEl.innerHTML =
+          'From here you can invite family (they enter the same phrase), view your Skill Leaderboard, or play solo. ' +
+          'Enter any name and tap <strong>Quick Play Solo</strong> to deal a real hand vs. a starter AI bot!';
+        targetId = 'quickPlayPanel';
+        const hint = document.createElement('span');
+        hint.style.cssText = 'font-size: 12px; color: #ffd166; font-weight: 700;';
+        hint.innerText = '👆 Tap Quick Play Solo';
+        actEl.appendChild(hint);
+      } else if (tourState.step === 'goal_hand') {
+        stepBadge.innerText = 'Step 4 of 6';
+        titleEl.innerText = 'Your Goal: Two Sets of 3';
+        bodyEl.innerHTML =
+          'Make <strong>two valid 3-card sets</strong> out of your 6 cards. ' +
+          'Completed sets get a <strong>green underline</strong> automatically. You can also tap <strong>Sort Rank</strong> or <strong>Sort Suit</strong> anytime.';
+        exEl.hidden = false;
+        exEl.innerHTML =
+          '<div><strong>3 of a kind:</strong> <span class="card card-xs red">9♥</span><span class="card card-xs red">9♦</span><span class="card card-xs">9♠</span></div>' +
+          '<div><strong>Suited run:</strong> <span class="card card-xs">4♣</span><span class="card card-xs">5♣</span><span class="card card-xs">6♣</span></div>';
+        targetId = 'myHandBox';
+        actEl.appendChild(makeTourBtn('Got it, let\'s draw →', 'btn-gold', () => {
+          const latest = lastTourData || {};
+          if (latest.turn === latest.my_player && latest.phase === 'DISCARD') {
+            setTourStep('discard_turn');
+          } else {
+            setTourStep('draw_turn');
+          }
+        }));
+      } else if (tourState.step === 'draw_turn') {
+        stepBadge.innerText = 'Step 5 of 6';
+        titleEl.innerText = 'Draw 1 Card';
+        bodyEl.innerHTML =
+          `It's your turn! Pick 1 card from either the face-down <strong>Hidden</strong> deck or the face-up <strong>Shown (${shownLbl})</strong> card.`;
+        targetId = 'drawPilesRow';
+        const hint = document.createElement('span');
+        hint.style.cssText = 'font-size: 12px; color: #ffd166; font-weight: 700;';
+        hint.innerText = '👆 Tap Hidden or Shown';
+        actEl.appendChild(hint);
+      } else if (tourState.step === 'discard_turn') {
+        stepBadge.innerText = 'Step 6 of 6';
+        titleEl.innerText = 'Put 1 Card Down';
+        bodyEl.innerHTML = hasLocked
+          ? 'You now hold 7 cards. Tap the card you want least to put it down. <strong>Note:</strong> the dashed card was just taken from Shown, so it\'s locked this turn. Try <strong>📞 Phone a Friend</strong> if you want a bot hint!'
+          : 'You now hold 7 cards — tap any card to put it down onto Shown and return to 6. Want a second opinion? Tap <strong>📞 Phone a Friend</strong> below!';
+        targetId = 'myHandBox';
+        const hint = document.createElement('span');
+        hint.style.cssText = 'font-size: 12px; color: #ffd166; font-weight: 700;';
+        hint.innerText = '👆 Tap a card to put down';
+        actEl.appendChild(hint);
+      } else if (tourState.step === 'complete') {
+        stepBadge.innerText = 'Tour Complete';
+        titleEl.innerText = (d.my_name && d.winner === d.my_name)
+          ? '🏆 You Won the Practice Hand!'
+          : (d.winner === 'Draw' ? '🤝 Practice Hand Drawn!' : `🎓 Practice Hand Complete (${d.winner || 'Bot'} Won)`);
+        bodyEl.innerHTML =
+          'Nice work — that\'s a full game! Below you can see the <strong>Skill vs. Luck</strong> replay (AI bots replaying your exact deal). ' +
+          'When you\'re ready, delete this temporary practice room to start fresh with your own family phrase.';
+        actEl.appendChild(makeTourBtn('🗑 Delete Practice Room & Finish', 'btn-gold', () => exitOnboardingTour(true)));
+        actEl.appendChild(makeTourBtn('Play Another Hand', 'btn-blue', () => {
+          dismissTourCompletion();
+          post('/rematch');
+        }));
+        actEl.appendChild(makeTourBtn('Keep This Room', 'btn-mini', () => keepOnboardingRoom()));
+      }
+
+      currentTourTargetId = targetId;
+      currentTourCenterWhenNone = centerWhenNone;
+      syncTourPosition(currentTourTargetId, currentTourCenterWhenNone);
+      requestAnimationFrame(() => syncTourPosition(currentTourTargetId, currentTourCenterWhenNone));
     }
 
     function showGate(msg = '') {
       isRoomUnlocked = false;
+      isOnboardingRoom = false;
+      document.body.classList.add('gate-locked');
+      document.querySelectorAll('.confetti-layer').forEach((el) => el.remove());
       document.getElementById('gateBox').style.display = 'block';
       document.getElementById('familyRoomBar').style.display = 'none';
       document.getElementById('lobbyBox').style.display = 'none';
@@ -1620,28 +2325,43 @@
       document.getElementById('recentGamesBox').style.display = 'none';
       document.getElementById('gameArea').style.display = 'none';
       document.getElementById('stopGameBtn').style.display = 'none';
+      document.getElementById('onboardingRoomBadge').hidden = true;
+      if (activeTab !== 'game') switchTab('game');
       if (msg) document.getElementById('gateHint').innerText = msg;
+      if (tourState.active) renderTour(null);
     }
 
     function hideGate() {
       isRoomUnlocked = true;
+      document.body.classList.remove('gate-locked');
       document.getElementById('gateBox').style.display = 'none';
       document.getElementById('confirmCreateBox').style.display = 'none';
       document.getElementById('familyRoomBar').style.display = 'flex';
+      clearGateNotice();
     }
 
-    async function enterRoomWithPhrase(phrase, confirmCreate) {
+    async function enterRoomWithPhrase(phrase, confirmCreate, onboarding = false) {
       const hintEl = document.getElementById('gateHint');
       hintEl.innerText = '';
+      clearGateNotice();
       try {
         const res = await fetch('/api/enter_room', {
           method: 'POST',
           headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({phrase, confirm_create: Boolean(confirmCreate)})
+          body: JSON.stringify({
+            phrase,
+            confirm_create: Boolean(confirmCreate),
+            onboarding: Boolean(onboarding),
+          })
         });
         const data = await res.json();
         if (data.needs_confirm) {
           document.getElementById('confirmCreateBox').style.display = 'block';
+          if (tourState.active) {
+            tourState.step = 'confirm_create';
+            saveTourState();
+            renderTour(null);
+          }
           return false;
         }
         if (!data.ok) {
@@ -1649,10 +2369,22 @@
           return false;
         }
         activePhrase = phrase;
-        if (document.getElementById('rememberPhraseChk').checked) {
+        stateEpoch += 1;
+        isOnboardingRoom = Boolean(data.is_onboarding);
+        if (tourState.active) {
+          tourState.createdRoom = isOnboardingRoom;
+          tourState.step = 'lobby';
+          saveTourState();
+        }
+        if (!isOnboardingRoom && !tourState.active && document.getElementById('rememberPhraseChk').checked) {
           try { localStorage.setItem(SAVED_PHRASE_KEY, phrase); } catch (e) {}
         }
         hideGate();
+        document.getElementById('lobbyBox').style.display = 'block';
+        if (tourState.active) {
+          syncTourWithGameState({started: false, is_onboarding: isOnboardingRoom, my_player: null});
+          renderTour({started: false, is_onboarding: isOnboardingRoom, my_player: null});
+        }
         await refresh();
         return true;
       } catch (e) {
@@ -1663,29 +2395,44 @@
 
     function submitEnterRoom(confirmCreate) {
       const phrase = document.getElementById('phraseInput').value || '';
-      enterRoomWithPhrase(phrase, confirmCreate);
+      enterRoomWithPhrase(phrase, confirmCreate, tourState.active);
     }
 
     async function leaveFamilyRoom() {
+      stateEpoch += 1;
+      const wasOnboarding = isOnboardingRoom || tourState.active;
+      if (wasOnboarding) clearLocalChat();
       activePhrase = '';
+      isOnboardingRoom = false;
+      tourState = {active: false, step: null, phrase: '', createdRoom: false, completedGameId: '', prefilledName: false};
+      lastScrolledTourKey = '';
+      saveTourState();
+      hideTourUI();
       try { localStorage.removeItem(SAVED_PHRASE_KEY); } catch (e) {}
       await fetch('/api/leave_room', {method: 'POST'});
       document.getElementById('phraseInput').value = '';
       updatePhraseCount();
       showGate();
+      if (wasOnboarding) {
+        showGateNotice('✅ Practice room deleted! Enter your family phrase — or tap 🎲 Random to create a new room.');
+      }
     }
 
     async function refresh() {
       if (isRefreshing) return;
       isRefreshing = true;
+      const myEpoch = stateEpoch;
       try {
         const res = await fetch('/state');
         const data = await res.json();
+        if (myEpoch !== stateEpoch) return;
         if (res.status === 401 || data.locked) {
           showGate();
           return;
         }
         if (!isRoomUnlocked) hideGate();
+        isOnboardingRoom = Boolean(data.is_onboarding);
+        document.getElementById('onboardingRoomBadge').hidden = !isOnboardingRoom;
 
         populateBotOptions(data.bot_options);
         const totalGames = data.saved_games > 0 ? data.saved_games : (data.room_games_count || 0);
@@ -1777,6 +2524,8 @@
           const startBtn = document.getElementById('startBtn');
           startBtn.disabled = data.joined_count < 2;
           startBtn.innerText = data.joined_count >= 2 ? `Start Game (${data.joined_count} Players)` : 'Start Game (Need 2+)';
+          syncTourWithGameState(data);
+          renderTour(data);
           return;
         }
 
@@ -1963,6 +2712,22 @@
               : "Your Turn — Tap a card to put it down:")
           : "Your Hand (Tap a card to move it to the front of your hand):";
 
+        const handCueEl = document.getElementById('handCue');
+        if (handCueEl) {
+          if (!data.winner && canDiscard && data.forbidden_discard_idx !== null && data.forbidden_discard_idx !== undefined) {
+            handCueEl.hidden = false;
+            handCueEl.style.color = '#ffd166';
+            handCueEl.innerText = '⛔ Dashed card was picked from Shown — pick another card to put down.';
+          } else if (!data.winner && (data.complete_set_indices || []).length >= 3) {
+            handCueEl.hidden = false;
+            handCueEl.style.color = '#95d5b2';
+            handCueEl.innerText = '✅ Green-underlined cards form a valid 3-card set!';
+          } else {
+            handCueEl.hidden = true;
+            handCueEl.innerText = '';
+          }
+        }
+
         const completeSetSet = new Set(data.complete_set_indices || []);
         const handKey = JSON.stringify({
           hand: data.hand,
@@ -2041,6 +2806,8 @@
           lastMovesKey = '';
           movesBox.style.display = 'none';
         }
+        syncTourWithGameState(data);
+        renderTour(data);
       } finally {
         isRefreshing = false;
       }
@@ -2052,6 +2819,10 @@
         hideGate();
         await refresh();
         return;
+      }
+      if (tourState.active && ['lobby', 'goal_hand', 'draw_turn', 'discard_turn', 'playing', 'complete'].includes(tourState.step)) {
+        tourState = {active: false, step: null, phrase: '', createdRoom: false, completedGameId: '', prefilledName: false};
+        saveTourState();
       }
       try {
         const saved = localStorage.getItem(SAVED_PHRASE_KEY);
@@ -2065,6 +2836,18 @@
       } catch (e) {}
       showGate();
     }
+
+    document.getElementById('gamePane').addEventListener('scroll', () => {
+      if (tourState.active) syncTourPosition(currentTourTargetId, currentTourCenterWhenNone);
+    }, {passive: true});
+    window.addEventListener('resize', () => {
+      if (tourState.active) syncTourPosition(currentTourTargetId, currentTourCenterWhenNone);
+    });
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !document.getElementById('rulesModal').hidden) {
+        closeRulesModal();
+      }
+    });
 
     syncSoundButton();
     setInterval(refresh, 750);
