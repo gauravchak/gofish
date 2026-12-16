@@ -254,7 +254,7 @@
       .card-sm { font-size: 16px; padding: 7px 7px; margin: 2px; min-width: 28px; }
       .card-xs { font-size: 13px; padding: 4px 6px; margin: 2px; min-width: 22px; border-radius: 6px; }
       .status { font-size: 17px; }
-      #nameInput { width: 155px; }
+      #nameInput { width: min(260px, 90%); }
     }
     [hidden] { display: none !important; }
 
@@ -279,11 +279,17 @@
       color: #d8f3dc; border-radius: 10px; padding: 9px 12px; margin-bottom: 12px;
       font-size: 14px; line-height: 1.35;
     }
-    .lobby-section-label {
-      font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em;
-      color: #a8dadc; font-weight: 700; margin-bottom: 6px;
+    .lobby-choices {
+      display: flex; flex-wrap: wrap; justify-content: center; gap: 10px;
+      max-width: 460px; margin: 10px auto 4px;
     }
-    .helper-note { font-size: 12px; color: #a8dadc; margin-top: 4px; line-height: 1.35; }
+    .lobby-choice-btn {
+      flex: 1 1 180px; max-width: 225px;
+      display: inline-flex; flex-direction: column; align-items: center; justify-content: center;
+      gap: 3px; padding: 12px 14px; margin: 0; border-radius: 12px; line-height: 1.25;
+    }
+    .lobby-choice-title { font-size: 16px; font-weight: 800; }
+    .lobby-choice-sub { font-size: 11px; font-weight: 600; opacity: 0.88; }
     .hand-cue {
       font-size: 12px; color: #95d5b2; margin: 4px 0 2px; min-height: 16px;
     }
@@ -455,36 +461,35 @@
         <!-- LOBBY VIEW (Shown before game starts) -->
         <div id="lobbyBox" class="box" style="display: none;">
           <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
-            <h3 style="margin: 4px 0;">Game Lobby (Yet to Start)</h3>
+            <h3 style="margin: 4px 0;">Game Lobby</h3>
             <button type="button" class="btn-mini" onclick="openRulesModal()">📖 How to Play</button>
           </div>
           <p id="lobbyInfo" style="margin: 6px 0;">Players joined: 0 / 4</p>
           <div id="lobbyRoster" class="roster"></div>
-          <p id="myIdentity" style="font-size: 17px; color: #ffd166; margin: 8px 0;"></p>
-          <div id="leaveLobbyWrap" style="display: none; margin-bottom: 6px;">
+          <p id="myIdentity" style="font-size: 16px; color: #ffd166; margin: 8px 0;"></p>
+          <div id="leaveLobbyWrap" style="display: none; margin-bottom: 8px;">
             <button id="leaveLobbyBtn" type="button" class="btn-mini" onclick="post('/leave_lobby')">Leave Lobby</button>
           </div>
           <div id="quickPlayPanel">
-            <div id="joinControls">
-              <select id="nameSelect" style="display: none;" onchange="onNameSelectChange()"></select>
-              <input type="text" id="nameInput" placeholder="Enter your name" maxlength="20">
-              <button id="joinBtn" class="btn-green" onclick="joinWithName()">Join Game</button>
+            <div id="joinControls" style="margin-bottom: 4px;">
+              <select id="nameSelect" style="display: none; width: min(260px, 90%);" onchange="onNameSelectChange()"></select>
+              <input type="text" id="nameInput" placeholder="Enter your name" maxlength="20" style="width: min(260px, 90%);">
             </div>
-            <div id="lobbyHint" class="hint"></div>
-
-            <div class="bot-panel">
-              <div class="lobby-section-label">🤖 Solo or Computer Opponents</div>
-              <select id="botSelect"></select>
-              <div class="helper-note">Auto-Match starts new players against a friendly starter bot.</div>
-              <div style="margin-top: 6px;">
-                <button id="addBotBtn" class="btn-blue" onclick="addBot()">+ Add Computer</button>
-                <button id="quickPlayBtn" class="btn-gold" onclick="quickPlaySolo()">⚡ Quick Play Solo</button>
-              </div>
+            <div class="lobby-choices">
+              <button id="joinBtn" type="button" class="btn-green lobby-choice-btn" onclick="joinWithName()">
+                <span class="lobby-choice-title">👥 Join Game</span>
+                <span class="lobby-choice-sub">Play with family in this room</span>
+              </button>
+              <button id="quickPlayBtn" type="button" class="btn-gold lobby-choice-btn" onclick="quickPlaySolo()">
+                <span class="lobby-choice-title">⚡ Quick Play Solo</span>
+                <span class="lobby-choice-sub">Auto-matched AI bot by Elo</span>
+              </button>
             </div>
           </div>
+          <div id="lobbyHint" class="hint"></div>
 
           <div style="margin-top: 10px;">
-            <button id="startBtn" class="btn-gold" onclick="post('/start')" disabled>Start Game (Need 2+)</button>
+            <button id="startBtn" class="btn-gold" onclick="post('/start')" disabled style="display: none;">Start Game</button>
           </div>
         </div>
 
@@ -1667,14 +1672,8 @@
       post('/join', {name: getSelectedPlayerName()});
     }
 
-    function addBot() {
-      const botKey = document.getElementById('botSelect').value || 'auto';
-      post('/add_bot', {bot_key: botKey});
-    }
-
     function quickPlaySolo() {
-      const botKey = document.getElementById('botSelect').value || 'auto';
-      post('/quick_play', {name: getSelectedPlayerName(), bot_key: botKey});
+      post('/quick_play', {name: getSelectedPlayerName(), bot_key: 'auto'});
     }
 
     function confirmStopGame() {
@@ -1685,15 +1684,6 @@
 
     function populateBotOptions(options) {
       if (botOptionsLoaded || !options || !options.length) return;
-      const select = document.getElementById('botSelect');
-      select.innerHTML = '';
-      options.forEach((opt) => {
-        const el = document.createElement('option');
-        el.value = opt.key;
-        el.innerText = opt.label;
-        if (opt.key === 'auto') el.selected = true;
-        select.appendChild(el);
-      });
       const coachSel = document.getElementById('coachBotSelect');
       if (coachSel) {
         coachSel.innerHTML = '';
@@ -2244,8 +2234,7 @@
         stepBadge.innerText = 'Step 3 of 6';
         titleEl.innerText = 'Welcome to the Family Lobby!';
         bodyEl.innerHTML =
-          'From here you can invite family (they enter the same phrase), view your Skill Leaderboard, or play solo. ' +
-          'Enter any name and tap <strong>Quick Play Solo</strong> to deal a real hand vs. a starter AI bot!';
+          'Enter any name and pick <strong>Join Game</strong> (to wait for family) or <strong>Quick Play Solo</strong> to start right away against an AI bot matched to your Elo!';
         targetId = 'quickPlayPanel';
         const hint = document.createElement('span');
         hint.style.cssText = 'font-size: 12px; color: #ffd166; font-weight: 700;';
@@ -2500,14 +2489,23 @@
 
           const joinControls = document.getElementById('joinControls');
           const joinBtn = document.getElementById('joinBtn');
+          const quickPlayBtn = document.getElementById('quickPlayBtn');
+          const quickPlayPanel = document.getElementById('quickPlayPanel');
           const idText = document.getElementById('myIdentity');
+          const canQuickPlay = (data.joined_count === 0 || (data.joined_count === 1 && data.my_player !== null));
           if (data.my_player !== null) {
-            idText.innerText = `✅ You joined as: ${data.my_name}`;
+            idText.innerText = data.joined_count === 1
+              ? `✅ You joined as: ${data.my_name} — waiting for family, or play solo`
+              : `✅ You joined as: ${data.my_name}`;
             joinControls.style.display = 'none';
+            joinBtn.style.display = 'none';
             document.getElementById('leaveLobbyWrap').style.display = 'block';
           } else {
-            idText.innerText = 'Not joined yet';
+            idText.innerText = data.joined_count === 0
+              ? 'Enter your name and pick how to play:'
+              : 'Enter your name to join the room:';
             joinControls.style.display = 'block';
+            joinBtn.style.display = 'inline-flex';
             document.getElementById('leaveLobbyWrap').style.display = 'none';
             updateNameDropdown(data.saved_human_names, data.player_names);
             joinBtn.disabled = data.joined_count >= 4;
@@ -2516,14 +2514,13 @@
           renderLeaderboard(data.leaderboard, true);
           renderRecentGames(data.recent_games, true);
 
-          document.getElementById('addBotBtn').disabled = data.joined_count >= 4;
-          document.getElementById('quickPlayBtn').style.display =
-            (data.joined_count === 0 || (data.joined_count === 1 && data.my_player !== null))
-              ? 'inline-block' : 'none';
+          quickPlayBtn.style.display = canQuickPlay ? 'inline-flex' : 'none';
+          quickPlayPanel.style.display = (data.my_player !== null && !canQuickPlay) ? 'none' : 'block';
 
           const startBtn = document.getElementById('startBtn');
           startBtn.disabled = data.joined_count < 2;
-          startBtn.innerText = data.joined_count >= 2 ? `Start Game (${data.joined_count} Players)` : 'Start Game (Need 2+)';
+          startBtn.style.display = data.joined_count >= 2 ? 'inline-block' : 'none';
+          startBtn.innerText = `Start Game (${data.joined_count} Players)`;
           syncTourWithGameState(data);
           renderTour(data);
           return;

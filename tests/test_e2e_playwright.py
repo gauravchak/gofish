@@ -61,12 +61,20 @@ class TestPlaywrightE2E(unittest.TestCase):
             page_a.locator('#confirmCreateBox').wait_for(state='visible')
             page_a.click('#confirmCreateBtn')
             page_a.locator('#lobbyBox').wait_for(state='visible')
+            # Simplified lobby has only Join Game and Quick Play Solo (no manual bot dropdown).
+            self.assertEqual(page_a.locator('#botSelect').count(), 0)
+            self.assertEqual(page_a.locator('#addBotBtn').count(), 0)
+            self.assertTrue(page_a.locator('#joinBtn').is_visible())
+            self.assertTrue(page_a.locator('#quickPlayBtn').is_visible())
+            self.assertFalse(page_a.locator('#startBtn').is_visible())
 
             page_a.fill('#nameInput', 'Alice')
             page_a.click('#joinBtn')
             page_a.wait_for_function(
                 "document.getElementById('myIdentity').innerText.includes('Alice')"
             )
+            self.assertFalse(page_a.locator('#joinBtn').is_visible())
+            self.assertTrue(page_a.locator('#quickPlayBtn').is_visible())
 
             # 2. Bob enters the same secret phrase directly (no shareable invite link).
             page_b.goto(base_url, wait_until='domcontentloaded')
@@ -296,6 +304,9 @@ class TestPlaywrightE2E(unittest.TestCase):
             # Step 3: Quick Play Solo -> Goal -> Draw -> Discard -> Companion Bar.
             page.click('#quickPlayBtn')
             page.locator('#gameArea').wait_for(state='visible')
+            page.wait_for_function(
+                "document.getElementById('gamePlayersBar').innerText.includes('Random Bot')"
+            )
             page.wait_for_function(
                 "document.getElementById('tourTitle').innerText.includes('Two Sets of 3')"
             )
