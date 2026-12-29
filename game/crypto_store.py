@@ -15,6 +15,7 @@ import os
 import tempfile
 import threading
 import time
+import zlib
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -26,8 +27,11 @@ MAX_PASSPHRASE_LEN = 128
 _RAW_PASSPHRASE_MAX_LEN = 512
 MIN_UNIQUE_CHARS = 6
 _FILE_MAGIC = b'GF1\x00'
+_FILE_MAGIC_V2 = b'GF2\x00'
 _NONCE_LEN = 12
 _COUNT_CACHE_TTL_S = 30.0
+MAX_ROOM_PLAINTEXT_BYTES = 256 * 1024
+MAX_ROOM_BLOB_BYTES = 128 * 1024
 
 
 def normalize_passphrase(phrase):
@@ -207,23 +211,19 @@ class FirestoreRoomStorage:
     return bytes(blob) if blob is not None else None
 
   def write(self, room_id, payload):
-    existed = self.exists(room_id)
     self._collection().document(room_id).set({
         'blob': bytes(payload),
         'updated_at': time.time(),
     })
-    if not existed:
-      with self._count_lock:
-        if self._cached_count is not None:
-          self._cached_count += 1
+    with self._count_lock:
+      self._cached_count = None
+      self._cached_count_at = 0.0
 
   def delete(self, room_id):
-    existed = self.exists(room_id)
     self._collection().document(room_id).delete()
-    if existed:
-      with self._count_lock:
-        if self._cached_count is not None:
-          self._cached_count = max(0, self._cached_count - 1)
+    with self._count_lock:
+      self._cached_count = None
+      self._cached_count_at = 0.0
 
   def count(self):
     now = time.monotonic()
@@ -291,15 +291,36 @@ class EncryptedFamilyStore(FamilyStore):
       return self._empty_data()
     if self._enc_key is None:
       raise RuntimeError('Encryption key has been wiped')
-    if len(raw) <= len(_FILE_MAGIC) + _NONCE_LEN or raw[:4] != _FILE_MAGIC:
+    if len(raw) <= len(_FILE_MAGIC) + _NONCE_LEN or raw[:4] not in (
+        _FILE_MAGIC,
+        _FILE_MAGIC_V2,
+    ):
       raise ValueError('Corrupted encrypted family file header')
+    magic = raw[:4]
     nonce = raw[4 : 4 + _NONCE_LEN]
     ciphertext = raw[4 + _NONCE_LEN :]
     aad = self.room_id.encode('ascii')
     try:
-      plaintext = AESGCM(bytes(self._enc_key)).decrypt(nonce, ciphertext, aad)
+      decrypted = AESGCM(bytes(self._enc_key)).decrypt(nonce, ciphertext, aad)
     except InvalidTag as exc:
       raise ValueError('Invalid passphrase key or tampered family file') from exc
+    if magic == _FILE_MAGIC_V2:
+      decomp = zlib.decompressobj()
+      try:
+        plaintext = decomp.decompress(decrypted, MAX_ROOM_PLAINTEXT_BYTES + 1)
+        if len(plaintext) > MAX_ROOM_PLAINTEXT_BYTES or decomp.unconsumed_tail:
+          raise ValueError('Encrypted family payload exceeds maximum size')
+        plaintext += decomp.flush(
+            MAX_ROOM_PLAINTEXT_BYTES + 1 - len(plaintext)
+        )
+        if len(plaintext) > MAX_ROOM_PLAINTEXT_BYTES:
+          raise ValueError('Encrypted family payload exceeds maximum size')
+      except zlib.error as exc:
+        raise ValueError('Corrupted compressed family payload') from exc
+    else:
+      if len(decrypted) > MAX_ROOM_PLAINTEXT_BYTES:
+        raise ValueError('Encrypted family payload exceeds maximum size')
+      plaintext = decrypted
     loaded = json.loads(plaintext.decode('utf-8'))
     if not isinstance(loaded, dict):
       return self._empty_data()
@@ -311,16 +332,56 @@ class EncryptedFamilyStore(FamilyStore):
     loaded.setdefault('recent_deal_analyses', [])
     return loaded
 
+  def _build_bounded_payload(self):
+    aad = self.room_id.encode('ascii')
+
+    def _encode_and_pack():
+      plaintext = json.dumps(
+          self.data, separators=(',', ':'), sort_keys=True
+      ).encode('utf-8')
+      if len(plaintext) > MAX_ROOM_PLAINTEXT_BYTES:
+        return None
+      compressed = zlib.compress(plaintext, level=6)
+      nonce = os.urandom(_NONCE_LEN)
+      ciphertext = AESGCM(bytes(self._enc_key)).encrypt(nonce, compressed, aad)
+      payload = _FILE_MAGIC_V2 + nonce + ciphertext
+      return payload if len(payload) <= MAX_ROOM_BLOB_BYTES else None
+
+    payload = _encode_and_pack()
+    if payload is not None:
+      return payload
+
+    analyses = self.data.get('recent_deal_analyses')
+    if isinstance(analyses, list):
+      # Strip per-turn logs from oldest to newest first.
+      for entry in reversed(analyses):
+        if isinstance(entry, dict) and 'turn_log' in entry:
+          del entry['turn_log']
+          payload = _encode_and_pack()
+          if payload is not None:
+            return payload
+      # Next drop oldest deal analysis reports.
+      while analyses:
+        analyses.pop()
+        payload = _encode_and_pack()
+        if payload is not None:
+          return payload
+
+    results = self.data.get('recent_results')
+    if isinstance(results, list) and len(results) > 20:
+      self.data['recent_results'] = results[-20:]
+      payload = _encode_and_pack()
+      if payload is not None:
+        return payload
+
+    raise ValueError('Family room state exceeds maximum allowed size')
+
   def _save(self):
     if self.ephemeral:
       return
     if self._enc_key is None:
       raise RuntimeError('Encryption key has been wiped')
-    plaintext = json.dumps(self.data, indent=2, sort_keys=True).encode('utf-8')
-    nonce = os.urandom(_NONCE_LEN)
-    aad = self.room_id.encode('ascii')
-    ciphertext = AESGCM(bytes(self._enc_key)).encrypt(nonce, plaintext, aad)
-    payload = _FILE_MAGIC + nonce + ciphertext
+    payload = self._build_bounded_payload()
     self.storage.write(self.room_id, payload)
 
   def make_persistent(self):

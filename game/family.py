@@ -24,6 +24,7 @@ import tempfile
 DEFAULT_ELO = 1000.0
 DEFAULT_K_FACTOR = 32.0
 DEFAULT_MAX_PLAYERS = 32
+DEFAULT_MAX_TOTAL_PLAYERS = 64
 
 
 def expected_score(rating_a, rating_b):
@@ -40,11 +41,18 @@ class FamilyStore:
       initial_elo=DEFAULT_ELO,
       k_factor=DEFAULT_K_FACTOR,
       max_players=None,
+      max_total_players=None,
   ):
     self.path = path
     self.initial_elo = float(initial_elo)
     self.k_factor = float(k_factor)
     self.max_players = max_players
+    if max_total_players is not None:
+      self.max_total_players = int(max_total_players)
+    elif max_players is not None:
+      self.max_total_players = max(DEFAULT_MAX_TOTAL_PLAYERS, int(max_players) * 2)
+    else:
+      self.max_total_players = None
     self.data = self._load()
 
   def _empty_data(self):
@@ -110,11 +118,16 @@ class FamilyStore:
     return round(self.initial_elo, 1)
 
   def can_add_player(self, name, player_type='human'):
-    """Returns True if adding/ensuring this player is within max_players cap."""
-    if self.max_players is None or str(player_type).startswith('bot:'):
-      return True
+    """Returns True if adding/ensuring this player is within configured caps."""
     canonical = self.resolve_name(name)
     if not canonical or canonical in self.data['players']:
+      return True
+    if (
+        self.max_total_players is not None
+        and len(self.data['players']) >= self.max_total_players
+    ):
+      return False
+    if self.max_players is None or str(player_type).startswith('bot:'):
       return True
     human_count = sum(
         1
@@ -133,6 +146,13 @@ class FamilyStore:
     starting_elo = self.initial_elo if initial_elo is None else float(initial_elo)
     if canonical not in players:
       if not self.can_add_player(canonical, player_type=player_type):
+        if (
+            self.max_total_players is not None
+            and len(players) >= self.max_total_players
+        ):
+          raise ValueError(
+              f'This family room has reached the maximum of {self.max_total_players} total saved profiles.'
+          )
         raise ValueError(
             f'This family room has reached the maximum of {self.max_players} saved players.'
         )

@@ -220,17 +220,32 @@ def _read_json_cached(path):
   return data
 
 
+def _is_firestore_backend():
+  return (
+      os.environ.get('GOFISH_STORAGE_BACKEND', 'file').strip().lower()
+      == 'firestore'
+  )
+
+
 def _init_secret_key():
   env_key = os.environ.get('GOFISH_SECRET_KEY')
-  if env_key:
-    return env_key.encode('utf-8')
+  if env_key and env_key.strip():
+    return env_key.strip().encode('utf-8')
+  if _is_firestore_backend():
+    raise RuntimeError(
+        'GOFISH_SECRET_KEY must be set when GOFISH_STORAGE_BACKEND=firestore'
+    )
   return load_or_create_secret(os.path.join(DATA_DIR, '.flask_secret'), 32)
 
 
 def _init_server_pepper():
   env_pepper = os.environ.get('GOFISH_SERVER_PEPPER')
-  if env_pepper:
-    return env_pepper.encode('utf-8')
+  if env_pepper and env_pepper.strip():
+    return env_pepper.strip().encode('utf-8')
+  if _is_firestore_backend():
+    raise RuntimeError(
+        'GOFISH_SERVER_PEPPER must be set when GOFISH_STORAGE_BACKEND=firestore'
+    )
   return load_or_create_secret(os.path.join(DATA_DIR, '.server_pepper'), 32)
 
 
@@ -353,7 +368,10 @@ class RoomState:
     existing_names = {p['name'] for p in self.engine.players}
     display_name = policy.name
     if display_name in existing_names:
-      display_name = f'{policy.name[:19]} #{self.bot_counter}'
+      suffix = 2
+      while f'{policy.name[:19]} #{suffix}' in existing_names:
+        suffix += 1
+      display_name = f'{policy.name[:19]} #{suffix}'
 
     result = self.engine.join_player(
         bot_id,

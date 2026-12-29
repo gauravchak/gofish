@@ -123,7 +123,10 @@ class GameEngine:
     if self.family_store is not None and (clean_name or player_type.startswith('bot:')):
       try:
         display_name = self.family_store.ensure_player(
-            display_name, player_type=player_type, initial_elo=initial_elo
+            display_name,
+            player_type=player_type,
+            initial_elo=initial_elo,
+            save=not player_type.startswith('bot:'),
         )
       except ValueError as exc:
         return {'ok': False, 'error': str(exc)}

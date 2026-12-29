@@ -1169,9 +1169,17 @@ class TestFamilyStoreAndElo(unittest.TestCase):
     class FakeCollection:
       def __init__(self):
         self.docs = {}
+        self.get_calls = 0
 
       def document(self, doc_id):
-        return FakeDoc(self.docs, doc_id)
+        col = self
+
+        class _CountingDoc(FakeDoc):
+          def get(self_doc):
+            col.get_calls += 1
+            return super().get()
+
+        return _CountingDoc(self.docs, doc_id)
 
       def list_documents(self):
         return list(self.docs.keys())
@@ -1187,18 +1195,190 @@ class TestFamilyStoreAndElo(unittest.TestCase):
     storage = FirestoreRoomStorage(collection_name='test_rooms', client=fake_client)
     rid, key = derive_room_credentials('Two roads diverged in a yellow wood', b'p' * 32)
     store = EncryptedFamilyStore(None, rid, key, storage=storage)
+    col = fake_client.cols['test_rooms']
+    col.get_calls = 0
     store.ensure_player('AliceSecretName', 'human')
+    self.assertEqual(col.get_calls, 0)
 
-    raw_doc = fake_client.cols['test_rooms'].docs[rid]
-    self.assertTrue(raw_doc['blob'].startswith(b'GF1\x00'))
+    raw_doc = col.docs[rid]
+    self.assertTrue(raw_doc['blob'].startswith(b'GF2\x00'))
     self.assertNotIn(b'AliceSecretName', raw_doc['blob'])
     self.assertEqual(storage.count(), 1)
 
     reloaded = EncryptedFamilyStore(None, rid, key, storage=storage)
     self.assertIn('AliceSecretName', reloaded.data['players'])
+    col.get_calls = 0
     storage.delete(rid)
+    self.assertEqual(col.get_calls, 0)
     self.assertFalse(storage.exists(rid))
     self.assertEqual(storage.count(), 0)
+
+  def test_gf2_zlib_compression_gf1_backcompat_and_size_trimming(self):
+    import json
+    import zlib
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    from game.crypto_store import (
+        EncryptedFamilyStore,
+        MAX_ROOM_BLOB_BYTES,
+        MAX_ROOM_PLAINTEXT_BYTES,
+        derive_room_credentials,
+        room_file_path,
+    )
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+      rid, key = derive_room_credentials('Two roads diverged in a yellow wood', b'k' * 32)
+      store = EncryptedFamilyStore(tmpdir, rid, key)
+      for i in range(10):
+        store.ensure_player(f'Player_{i}', 'human', save=False)
+      store.data['recent_deal_analyses'] = [
+          {'game_id': f'g{i}', 'turn_log': [{'action': 'discard 7H', 'best': 'discard 8S'}] * 80}
+          for i in range(5)
+      ]
+      store._save()
+
+      with open(room_file_path(tmpdir, rid), 'rb') as f:
+        raw_bytes = f.read()
+      plain_len = len(json.dumps(store.data, indent=2, sort_keys=True).encode('utf-8'))
+      self.assertTrue(raw_bytes.startswith(b'GF2\x00'))
+      self.assertLess(len(raw_bytes), plain_len // 4)
+      reloaded = EncryptedFamilyStore(tmpdir, rid, key)
+      self.assertEqual(len(reloaded.data['recent_deal_analyses']), 5)
+
+      # Corrupted compressed payload is rejected cleanly.
+      nonce = os.urandom(12)
+      bad_ct = AESGCM(key).encrypt(nonce, b'not-valid-zlib-bytes', rid.encode('ascii'))
+      with open(room_file_path(tmpdir, rid), 'wb') as f:
+        f.write(b'GF2\x00' + nonce + bad_ct)
+      with self.assertRaises(ValueError):
+        EncryptedFamilyStore(tmpdir, rid, key)
+
+      # Oversized decompressed payload (zip bomb) is rejected after decryption.
+      huge_plain = b'{' + b'"x":"' + (b'a' * (MAX_ROOM_PLAINTEXT_BYTES + 1024)) + b'"}'
+      huge_ct = AESGCM(key).encrypt(nonce, zlib.compress(huge_plain, level=6), rid.encode('ascii'))
+      with open(room_file_path(tmpdir, rid), 'wb') as f:
+        f.write(b'GF2\x00' + nonce + huge_ct)
+      with self.assertRaises(ValueError):
+        EncryptedFamilyStore(tmpdir, rid, key)
+
+      # Legacy GF1\x00 uncompressed AES-GCM blob still loads cleanly.
+      legacy_payload = json.dumps({
+          'k_factor': 32.0,
+          'initial_elo': 1000.0,
+          'players': {'Grandma': {'name': 'Grandma', 'type': 'human', 'elo': 1000.0}},
+          'recent_results': [],
+          'analyzed_games': {},
+          'recent_deal_analyses': [],
+      }).encode('utf-8')
+      legacy_ct = AESGCM(key).encrypt(nonce, legacy_payload, rid.encode('ascii'))
+      with open(room_file_path(tmpdir, rid), 'wb') as f:
+        f.write(b'GF1\x00' + nonce + legacy_ct)
+      legacy_loaded = EncryptedFamilyStore(tmpdir, rid, key)
+      self.assertIn('Grandma', legacy_loaded.data['players'])
+
+      # Auto-trimming keeps oversized recent_deal_analyses under MAX_ROOM_BLOB_BYTES.
+      import random
+      rng = random.Random(123)
+      alphabet = 'abcdefghijklmnopqrstuvwxyz0123456789'
+      legacy_loaded.data['recent_deal_analyses'] = [
+          {
+              'game_id': f'big{i}',
+              'turn_log': [
+                  {'note': ''.join(rng.choice(alphabet) for _ in range(1200))}
+                  for _ in range(60)
+              ],
+          }
+          for i in range(5)
+      ]
+      legacy_loaded._save()
+      with open(room_file_path(tmpdir, rid), 'rb') as f:
+        trimmed_bytes = f.read()
+      self.assertLessEqual(len(trimmed_bytes), MAX_ROOM_BLOB_BYTES)
+      after_trim = EncryptedFamilyStore(tmpdir, rid, key)
+      self.assertEqual(len(after_trim.data['recent_deal_analyses']), 5)
+      self.assertNotIn('turn_log', after_trim.data['recent_deal_analyses'][-1])
+      self.assertTrue(
+          any('turn_log' not in r for r in after_trim.data['recent_deal_analyses'])
+      )
+
+  def test_bot_profile_bloat_prevented_and_total_player_cap(self):
+    import app as web_app
+    from game.crypto_store import room_file_path
+    from game.family import FamilyStore
+
+    # Total player cap rejects bots too once reached.
+    with tempfile.TemporaryDirectory() as tmpdir:
+      store = FamilyStore(
+          path=os.path.join(tmpdir, 'cap.json'), max_players=2, max_total_players=4
+      )
+      store.ensure_player('Alice', 'human')
+      store.ensure_player('Bob', 'human')
+      store.ensure_player('Bot1', 'bot:random')
+      store.ensure_player('Bot2', 'bot:heuristic')
+      with self.assertRaises(ValueError):
+        store.ensure_player('Bot3', 'bot:novice')
+
+      # Repeated /add_bot + /remove_bot reuses #2 suffix and avoids disk writes.
+      orig_rm = web_app.room_manager
+      try:
+        web_app.room_manager = web_app.RoomManager(data_dir=tmpdir)
+        c = web_app.app.test_client()
+        phrase = 'Two roads diverged in a yellow wood'
+        c.post('/api/enter_room', json={'phrase': phrase, 'confirm_create': True})
+        room_id = c.get('/state').get_json()['room_id']
+        room_path = room_file_path(web_app.room_manager.families_dir, room_id)
+        mtime_before = os.stat(room_path).st_mtime_ns
+        room = web_app.room_manager.get_room(room_id)
+        writes = []
+        orig_save = room.family_store._save
+        room.family_store._save = lambda: writes.append(1) or orig_save()
+
+        first_bot = c.post('/add_bot', json={'bot_key': 'random'}).get_json()
+        self.assertTrue(first_bot['ok'])
+        for _ in range(10):
+          second = c.post('/add_bot', json={'bot_key': 'random'}).get_json()
+          self.assertTrue(second['ok'])
+          self.assertTrue(
+              c.post('/remove_bot', json={'bot_id': second['bot_id']}).get_json()['ok']
+          )
+
+        bot_names = sorted(
+            name
+            for name, p in room.family_store.data['players'].items()
+            if str(p.get('type', '')).startswith('bot:')
+        )
+        self.assertEqual(len(bot_names), 2)
+        self.assertTrue(any(n.endswith('#2') for n in bot_names))
+        self.assertEqual(writes, [])
+        self.assertEqual(os.stat(room_path).st_mtime_ns, mtime_before)
+      finally:
+        web_app.room_manager = orig_rm
+
+  def test_firestore_mode_requires_explicit_secrets(self):
+    import app as web_app
+
+    saved = {
+        k: os.environ.get(k)
+        for k in ('GOFISH_STORAGE_BACKEND', 'GOFISH_SECRET_KEY', 'GOFISH_SERVER_PEPPER')
+    }
+    try:
+      os.environ['GOFISH_STORAGE_BACKEND'] = 'firestore'
+      os.environ.pop('GOFISH_SECRET_KEY', None)
+      os.environ.pop('GOFISH_SERVER_PEPPER', None)
+      with self.assertRaises(RuntimeError):
+        web_app._init_secret_key()
+      with self.assertRaises(RuntimeError):
+        web_app._init_server_pepper()
+
+      os.environ['GOFISH_SECRET_KEY'] = 'explicit-secret-key'
+      os.environ['GOFISH_SERVER_PEPPER'] = 'explicit-server-pepper'
+      self.assertEqual(web_app._init_secret_key(), b'explicit-secret-key')
+      self.assertEqual(web_app._init_server_pepper(), b'explicit-server-pepper')
+    finally:
+      for k, v in saved.items():
+        if v is None:
+          os.environ.pop(k, None)
+        else:
+          os.environ[k] = v
 
   def test_bot_model_caching_and_masked_human_ids(self):
     from bots import HAS_TORCH, clear_bot_cache, create_bot

@@ -12,7 +12,8 @@ This document summarizes the production architecture, required secrets, and anti
   - Gunicorn command (in `Dockerfile`): `gunicorn --workers 1 --threads 8 --timeout 30 --bind 0.0.0.0:${PORT:-8080} app:app` (do **not** use `--preload`).
 - **Zero-knowledge Firestore storage:** When `GOFISH_STORAGE_BACKEND=firestore`, `FirestoreRoomStorage` stores **only** opaque binary blobs in the `gofish_families` collection (configurable via `GOFISH_FIRESTORE_COLLECTION`):
   - Document ID: opaque `room_id = HMAC-SHA256(GOFISH_SERVER_PEPPER, "room:" + normalized_phrase)[:32]`
-  - Document fields: `blob` (`b"GF1\x00" + 12-byte nonce + AES-256-GCM ciphertext`) and `updated_at` (Unix timestamp).
+  - Document fields: `blob` (`b"GF2\x00" + 12-byte nonce + AES-256-GCM(zlib(compact_json))`) and `updated_at` (Unix timestamp). Roughly 8× smaller than pretty-printed JSON; legacy `GF1\x00` blobs remain read-compatible.
+  - Size & write efficiency: `MAX_ROOM_PLAINTEXT_BYTES` (`256 KB`) and `MAX_ROOM_BLOB_BYTES` (`128 KB`) automatically strip `turn_log` / trim oldest `recent_deal_analyses` before encrypting, and bounded `zlib` decompression prevents zip-bomb expansion after authentication. `FirestoreRoomStorage.write()` and `.delete()` perform zero extra pre-reads (`_cached_count` is invalidated).
   - Plaintext family names, Elo ratings, and match histories never leave RAM unencrypted.
   - Onboarding tour rooms run **purely in RAM** (`ephemeral=True`) and only write to Firestore if the user explicitly chooses to keep the room via `POST /api/keep_onboarding_room`.
 - **CPU-only PyTorch & cached inference:** `Dockerfile` installs the CPU PyTorch wheel (`https://download.pytorch.org/whl/cpu`) and pins `OMP_NUM_THREADS=1`, `MKL_NUM_THREADS=1`, and `GOFISH_TORCH_THREADS=1`. `bots.create_bot()` caches loaded model weights once per process in eval mode and clones lightweight per-call wrappers.
@@ -21,8 +22,8 @@ This document summarizes the production architecture, required secrets, and anti
 
 | Variable | Required | Description |
 | --- | --- | --- |
-| `GOFISH_SECRET_KEY` | **Yes** (Secret Manager) | Random 32+ byte secret used to sign Flask session cookies. |
-| `GOFISH_SERVER_PEPPER` | **Yes** (Secret Manager) | Random 32+ byte server pepper used to derive `room_id` and `scrypt` salt. **Losing or rotating this permanently orphans existing encrypted rooms.** |
+| `GOFISH_SECRET_KEY` | **Yes** (Secret Manager) | Random 32+ byte secret used to sign Flask session cookies. **Startup fails fast (`RuntimeError`) if missing in Firestore mode.** |
+| `GOFISH_SERVER_PEPPER` | **Yes** (Secret Manager) | Random 32+ byte server pepper used to derive `room_id` and `scrypt` salt. **Losing or rotating this permanently orphans existing encrypted rooms. Startup fails fast (`RuntimeError`) if missing in Firestore mode.** |
 | `GOFISH_STORAGE_BACKEND` | Yes | Set to `firestore` on Cloud Run (`file` is the local default). |
 | `GOFISH_FIRESTORE_COLLECTION` | No | Firestore collection name (default: `gofish_families`). |
 | `GOFISH_CREATE_ROOM_CODE` | No | Optional invite code required to create new persistent family rooms (checked with `hmac.compare_digest`). |
@@ -46,6 +47,8 @@ All limits are bounded in memory (`OrderedDict` LRU buckets, `max_keys=5000`) an
 | Active rooms in RAM | `100` | `GOFISH_MAX_ACTIVE_ROOMS` | Evicts oldest idle room before returning `503` |
 | Total rooms in storage | `500` | `GOFISH_MAX_TOTAL_ROOMS` | Cached Firestore count (30s TTL) |
 | Saved human players / room | `32` | `GOFISH_MAX_PLAYERS_PER_ROOM` | Prevents unbounded profile growth |
+| Total saved profiles / room (incl. bots) | `64` | — | `DEFAULT_MAX_TOTAL_PLAYERS`; lobby bots use lowest-unused `#2..#4` suffixes and do not trigger disk/Firestore writes until a match finishes |
+| Encrypted room blob cap | `256 KB` plaintext / `128 KB` blob | — | `GF2\x00` compact JSON + `zlib`; auto-trims oldest `recent_deal_analyses` if exceeded |
 | Concurrent bot workers | `6` | `GOFISH_MAX_BOT_WORKERS` | 300s max wall-clock per worker; `'fast'` disabled for all-bot arenas |
 | `scrypt` concurrency | `2` | — | `BoundedSemaphore(2)`, 0.5s timeout -> `503` |
 | Bot inference concurrency | `2` | — | `BoundedSemaphore(2)`, 0.5s timeout -> `429` |
