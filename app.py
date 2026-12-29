@@ -6,8 +6,10 @@ import copy
 from datetime import timedelta
 import hmac
 import json
+import logging
 import os
 import random
+import sys
 import threading
 import time
 from urllib.parse import urlsplit
@@ -96,6 +98,25 @@ if os.environ.get('GOFISH_TRUST_PROXY') == '1' or _IS_CLOUD_RUN:
   app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1)
 
 
+_ops_logger = logging.getLogger('gofish.ops')
+_ops_logger.setLevel(logging.INFO)
+_ops_logger.propagate = False
+if not _ops_logger.handlers:
+  _ops_handler = logging.StreamHandler(sys.stdout)
+  _ops_handler.setFormatter(logging.Formatter('%(message)s'))
+  _ops_logger.addHandler(_ops_handler)
+
+
+def _log_event(event, **fields):
+  """Emits a single-line JSON ops event without PII, secrets, or raw IPs."""
+  payload = {'event': event, **fields}
+  _ops_logger.info(json.dumps(payload, separators=(',', ':'), sort_keys=True))
+
+
+def _require_room_for_lab():
+  return os.environ.get('GOFISH_REQUIRE_ROOM_FOR_LAB', '0').strip() == '1'
+
+
 def _client_ip():
   return (request.remote_addr or 'unknown').strip()[:64]
 
@@ -180,6 +201,7 @@ def _apply_security_headers(response):
   response.headers['X-Content-Type-Options'] = 'nosniff'
   response.headers['X-Frame-Options'] = 'DENY'
   response.headers['Referrer-Policy'] = 'no-referrer'
+  response.headers['X-Robots-Tag'] = 'noindex, nofollow'
   response.headers['Permissions-Policy'] = (
       'camera=(), microphone=(), geolocation=()'
   )
@@ -628,6 +650,7 @@ class RoomManager:
           if client_ip is not None and not self.onboarding_limiter.allow(
               client_ip
           ):
+            _log_event('limit_hit', kind='onboarding_rate', path='/api/enter_room')
             return {
                 'ok': False,
                 'error': 'Too many practice tours started recently. Try again later.',
@@ -635,6 +658,7 @@ class RoomManager:
             }
         else:
           if not _verify_invite_code(invite_code):
+            _log_event('limit_hit', kind='invite_code_rejected', path='/api/enter_room')
             return {
                 'ok': False,
                 'error': 'A valid invite code is required to create a new family room.',
@@ -643,18 +667,26 @@ class RoomManager:
           if client_ip is not None and not self.create_room_limiter.allow(
               client_ip
           ):
+            _log_event('limit_hit', kind='create_room_ip_rate', path='/api/enter_room')
             return {
                 'ok': False,
                 'error': 'Too many new family rooms created from this connection. Try again later.',
                 'status': 429,
             }
           if not self.global_create_room_limiter.allow('global'):
+            _log_event('limit_hit', kind='create_room_global_rate', path='/api/enter_room')
             return {
                 'ok': False,
                 'error': 'Too many new family rooms created recently. Try again later.',
                 'status': 429,
             }
           if self.storage.count() >= MAX_TOTAL_ROOMS_STORAGE:
+            _log_event(
+                'limit_hit',
+                kind='max_total_rooms',
+                limit=MAX_TOTAL_ROOMS_STORAGE,
+                path='/api/enter_room',
+            )
             return {
                 'ok': False,
                 'error': 'Server room capacity reached. Please try again later.',
@@ -666,6 +698,12 @@ class RoomManager:
       if at_cap:
         evicted = self._evict_one_idle_room()
         if evicted is None:
+          _log_event(
+              'limit_hit',
+              kind='max_active_rooms',
+              limit=MAX_ACTIVE_ROOMS_RAM,
+              path='/api/enter_room',
+          )
           return {
               'ok': False,
               'error': 'Server is at active room capacity. Please try again soon.',
@@ -704,12 +742,19 @@ class RoomManager:
           return {'ok': True, 'room': existing_room, 'is_new': False}
         if len(self.rooms) >= MAX_ACTIVE_ROOMS_RAM:
           store.wipe_key()
+          _log_event(
+              'limit_hit',
+              kind='max_active_rooms',
+              limit=MAX_ACTIVE_ROOMS_RAM,
+              path='/api/enter_room',
+          )
           return {
               'ok': False,
               'error': 'Server is at active room capacity. Please try again soon.',
               'status': 503,
           }
         self.rooms[room_id] = room
+        active_count = len(self.rooms)
     finally:
       with self.registry_lock:
         if self._loading_events.get(room_id) is my_ev:
@@ -719,6 +764,12 @@ class RoomManager:
 
     if evicted_onboarding_rid:
       self._remove_room_file(evicted_onboarding_rid)
+    if is_new:
+      _log_event(
+          'room_created',
+          is_onboarding=ephemeral_onboarding,
+          active_rooms=active_count,
+      )
     return {'ok': True, 'room': room, 'is_new': is_new}
 
   def get_room(self, room_id):
@@ -748,6 +799,7 @@ class RoomManager:
           return False
         del self.rooms[room_id]
     if room is not None:
+      was_onboarding = room.is_onboarding
       with room.lock:
         room.deleted = True
         room.engine.reset_lobby()
@@ -758,6 +810,13 @@ class RoomManager:
         room.deal_analysis_in_flight_game_id = None
         room.family_store.wipe_key()
       self._remove_room_file(room_id)
+      with self.registry_lock:
+        remaining = len(self.rooms)
+      _log_event(
+          'room_deleted',
+          was_onboarding=was_onboarding,
+          active_rooms=remaining,
+      )
       return True
     if not only_if_onboarding or allow_evicted_disk_cleanup:
       existed = self.storage.exists(room_id)
@@ -1166,6 +1225,7 @@ def schedule_deal_analysis_if_needed(room, force=False):
 
 def _check_mutation_limit():
   if not room_manager.mutation_limiter.allow(_client_ip()):
+    _log_event('limit_hit', kind='mutation_rate', path=request.path)
     return (
         jsonify({'ok': False, 'error': 'Too many requests. Please slow down.'}),
         429,
@@ -1174,6 +1234,13 @@ def _check_mutation_limit():
 
 
 # --- WEB ROUTES ---
+@app.route('/robots.txt')
+def robots_txt():
+  return app.response_class(
+      'User-agent: *\nDisallow: /\n', status=200, mimetype='text/plain'
+  )
+
+
 @app.route('/healthz')
 def healthz():
   payload = {'ok': True, 'backend': _storage_backend_name()}
@@ -1199,6 +1266,7 @@ def home():
 def api_enter_room():
   ip = _client_ip()
   if not room_manager.check_rate_limit(ip):
+    _log_event('limit_hit', kind='enter_rate', path='/api/enter_room')
     return (
         jsonify({
             'ok': False,
@@ -1349,6 +1417,7 @@ def api_keep_onboarding_room():
           403,
       )
     if not room_manager.create_room_limiter.allow(_client_ip()):
+      _log_event('limit_hit', kind='create_room_ip_rate', path='/api/keep_onboarding_room')
       return (
           jsonify({
               'ok': False,
@@ -1357,6 +1426,7 @@ def api_keep_onboarding_room():
           429,
       )
     if not room_manager.global_create_room_limiter.allow('global'):
+      _log_event('limit_hit', kind='create_room_global_rate', path='/api/keep_onboarding_room')
       return (
           jsonify({
               'ok': False,
@@ -1365,6 +1435,12 @@ def api_keep_onboarding_room():
           429,
       )
     if room_manager.storage.count() >= MAX_TOTAL_ROOMS_STORAGE:
+      _log_event(
+          'limit_hit',
+          kind='max_total_rooms',
+          limit=MAX_TOTAL_ROOMS_STORAGE,
+          path='/api/keep_onboarding_room',
+      )
       return (
           jsonify({
               'ok': False,
@@ -1376,6 +1452,9 @@ def api_keep_onboarding_room():
       room.family_store.make_persistent()
       room.is_onboarding = False
     session.pop('onboarding_room_id', None)
+    with room_manager.registry_lock:
+      active_count = len(room_manager.rooms)
+    _log_event('room_kept', active_rooms=active_count)
   return jsonify({'ok': True})
 
 
@@ -1563,10 +1642,23 @@ def _score_discard_options(bot, obs_disc):
 @app.route('/api/ask_bot', methods=['POST'])
 def api_ask_bot():
   """Asks any computer player what it would draw & discard on a given 6-card hand."""
+  if _require_room_for_lab():
+    _, err = _require_room()
+    if err:
+      _log_event('limit_hit', kind='lab_room_required', path='/api/ask_bot')
+      return (
+          jsonify({
+              'ok': False,
+              'locked': True,
+              'error': 'Enter your family secret phrase to use the Bot Brain sandbox.',
+          }),
+          401,
+      )
   ip = _client_ip()
   if not room_manager.ask_bot_limiter.allow(
       ip
   ) or not room_manager.ask_bot_hourly_limiter.allow(ip):
+    _log_event('limit_hit', kind='ask_bot_rate', path='/api/ask_bot')
     return (
         jsonify({
             'ok': False,
@@ -1598,6 +1690,7 @@ def api_ask_bot():
     )
 
   if not BOT_INFERENCE_SEMAPHORE.acquire(timeout=0.5):
+    _log_event('limit_hit', kind='inference_busy', path='/api/ask_bot')
     return (
         jsonify({
             'ok': False,
@@ -1727,6 +1820,7 @@ def api_phone_a_friend():
       )
 
   if not BOT_INFERENCE_SEMAPHORE.acquire(timeout=0.5):
+    _log_event('limit_hit', kind='inference_busy', path='/api/phone_a_friend')
     return (
         jsonify({
             'ok': False,
@@ -2090,6 +2184,7 @@ def api_analyze_deal():
       return jsonify({'ok': True, 'pending': True}), 202
 
   if not schedule_deal_analysis_if_needed(room, force=True):
+    _log_event('limit_hit', kind='analysis_queue_full', path='/api/analyze_deal')
     return (
         jsonify({
             'ok': False,
@@ -2103,6 +2198,7 @@ def api_analyze_deal():
 @app.route('/state')
 def get_state():
   if not room_manager.state_limiter.allow(_client_ip()):
+    _log_event('limit_hit', kind='state_rate', path='/state')
     return (
         jsonify({'ok': False, 'error': 'Too many state requests. Slow down.'}),
         429,

@@ -265,7 +265,11 @@ async function askBot() {
       data = {};
     }
     if (!res.ok || !data.ok) {
-      out.innerText = data.error || (res.status === 429 ? 'Rate limit reached — wait a moment.' : 'Error asking bot.');
+      if (res.status === 401 || data.locked) {
+        out.innerText = '🔒 Enter your family room on the Home page to use the Bot Brain sandbox.';
+      } else {
+        out.innerText = data.error || (res.status === 429 ? 'Rate limit reached — wait a moment.' : 'Error asking bot.');
+      }
       return;
     }
     out.innerHTML = '';

@@ -1981,6 +1981,95 @@ class TestFamilyStoreAndElo(unittest.TestCase):
       release_b.set()
       web_app.room_manager = orig_rm
 
+  def test_robots_txt_noindex_and_require_room_for_lab(self):
+    import app as web_app
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+      orig_rm = web_app.room_manager
+      orig_flag = os.environ.get('GOFISH_REQUIRE_ROOM_FOR_LAB')
+      os.environ['GOFISH_REQUIRE_ROOM_FOR_LAB'] = '1'
+      try:
+        web_app.room_manager = web_app.RoomManager(data_dir=tmpdir)
+        c = web_app.app.test_client()
+
+        robots = c.get('/robots.txt')
+        self.assertEqual(robots.status_code, 200)
+        self.assertIn('text/plain', robots.content_type)
+        self.assertIn('Disallow: /', robots.get_data(as_text=True))
+
+        for path in ('/', '/healthz', '/league'):
+          resp = c.get(path)
+          self.assertEqual(resp.status_code, 200)
+          self.assertEqual(resp.headers.get('X-Robots-Tag'), 'noindex, nofollow')
+
+        # Unauthenticated /api/ask_bot is blocked with 401 when flag is set.
+        blocked = c.post(
+            '/api/ask_bot',
+            json={'bot_key': 'heuristic', 'hand_ids': [0, 1, 2, 3, 4, 5], 'shown_id': 6},
+        )
+        self.assertEqual(blocked.status_code, 401)
+        self.assertTrue(blocked.get_json().get('locked'))
+
+        # Unlock a room -> /api/ask_bot succeeds.
+        c.post(
+            '/api/enter_room',
+            json={'phrase': 'Two roads diverged in a yellow wood', 'confirm_create': True},
+        )
+        allowed = c.post(
+            '/api/ask_bot',
+            json={'bot_key': 'heuristic', 'hand_ids': [0, 1, 2, 3, 4, 5], 'shown_id': 6},
+        )
+        self.assertEqual(allowed.status_code, 200)
+        self.assertTrue(allowed.get_json().get('ok'))
+      finally:
+        web_app.room_manager = orig_rm
+        if orig_flag is None:
+          os.environ.pop('GOFISH_REQUIRE_ROOM_FOR_LAB', None)
+        else:
+          os.environ['GOFISH_REQUIRE_ROOM_FOR_LAB'] = orig_flag
+
+  def test_structured_ops_logging_omits_sensitive_data(self):
+    import json
+    import app as web_app
+
+    secret_phrase = 'Two roads diverged in a yellow wood'
+    player_name = 'SuperSecretPlayerName'
+    with tempfile.TemporaryDirectory() as tmpdir:
+      orig_rm = web_app.room_manager
+      try:
+        web_app.room_manager = web_app.RoomManager(data_dir=tmpdir)
+        c = web_app.app.test_client()
+        with self.assertLogs('gofish.ops', level='INFO') as cm:
+          created = c.post(
+              '/api/enter_room',
+              json={'phrase': secret_phrase, 'confirm_create': True},
+              environ_base={'REMOTE_ADDR': '203.0.113.77'},
+          ).get_json()
+          room_id = created['room_id']
+          c.post('/join', json={'name': player_name})
+          # Trigger enter rate limit hit.
+          for _ in range(web_app.ENTER_RATE_LIMIT_MAX + 1):
+            c.post(
+                '/api/enter_room',
+                json={'phrase': 'too short'},
+                environ_base={'REMOTE_ADDR': '203.0.113.77'},
+            )
+          web_app.room_manager.delete_room(room_id, only_if_onboarding=False)
+
+        events = [json.loads(r.getMessage()) for r in cm.records]
+        names = {e['event'] for e in events}
+        self.assertIn('room_created', names)
+        self.assertIn('limit_hit', names)
+        self.assertIn('room_deleted', names)
+
+        joined = '\n'.join(r.getMessage() for r in cm.records)
+        self.assertNotIn(secret_phrase, joined)
+        self.assertNotIn(player_name, joined)
+        self.assertNotIn(room_id, joined)
+        self.assertNotIn('203.0.113.77', joined)
+      finally:
+        web_app.room_manager = orig_rm
+
 
 if __name__ == '__main__':
   unittest.main()

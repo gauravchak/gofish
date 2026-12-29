@@ -42,7 +42,9 @@ This document summarizes the production architecture, required secrets, anti-abu
 | `GOFISH_CREATE_ROOM_CODE` | Recommended (Secret Manager) | Invite code required to create new persistent rooms (`hmac.compare_digest`). |
 | `GOFISH_STORAGE_BACKEND` | Yes | `firestore` on Cloud Run (`file` for local dev only). |
 | `GOFISH_FIRESTORE_COLLECTION` | No | Firestore collection name (default: `gofish_families`). |
-| `GOFISH_MAX_ACTIVE_ROOMS` | No | `25` in `Dockerfile` (idle-only eviction; returns `503` if all rooms are active). |
+| `GOFISH_MAX_ACTIVE_ROOMS` | No | `5` in `Dockerfile` (idle-only eviction; returns `503` if all rooms are active). |
+| `GOFISH_MAX_TOTAL_ROOMS` | No | `20` in `Dockerfile` (initial beta cap on stored persistent rooms). |
+| `GOFISH_REQUIRE_ROOM_FOR_LAB` | No | `1` in `Dockerfile` (requires an unlocked room for `POST /api/ask_bot`; `/league` page remains public). |
 | `GOFISH_MAX_BOT_WORKERS` | No | `1` in `Dockerfile` (coordinates with `BOT_INFERENCE_SEMAPHORE(2)`). |
 | `GOFISH_GLOBAL_CREATE_ROOM_LIMIT` | No | Per-instance cross-IP persistent-room creations/hr (default: `20`; resets on scale-to-zero/restart — `GOFISH_CREATE_ROOM_CODE` is the durable gate). |
 
@@ -51,7 +53,8 @@ This document summarizes the production architecture, required secrets, anti-abu
 - **ProxyFix:** `ProxyFix(app.wsgi_app, x_for=1, x_proto=1)` (`x_host` intentionally untrusted). Verify actual `X-Forwarded-For` headers in staging.
 - **CSRF & JSON guard:** Exact parsed-origin check for `Origin` and `Referer` (scheme + hostname + effective port), `Sec-Fetch-Site` check, `415` on non-JSON POST bodies, `400` on non-object JSON payloads, and `413` over `16 KB`.
 - **Rate limits (bounded LRU `max_keys=5000`):** enter `8/min/IP`, create `3/hr/IP` + `20/hr` global, onboarding `4/hr/IP`, `/api/ask_bot` `6/min` + `30/hr/IP`, `/api/phone_a_friend` `6/min/IP` (`1`/step, `8`/game, quota committed only after semaphore acquired), `/state` `180/min/IP`, mutations `120/min/IP`.
-- **Caps:** `500` stored rooms, `32` human players / `64` total profiles per room, `300s` bot worker wall-clock, `'fast'` disabled for all-bot arenas, async deal analysis queue `4` with atomic reservation.
+- **Caps:** `20` stored rooms (`GOFISH_MAX_TOTAL_ROOMS`), `5` active RAM rooms (`GOFISH_MAX_ACTIVE_ROOMS`), `32` human players / `64` total profiles per room, `300s` bot worker wall-clock, `'fast'` disabled for all-bot arenas, async deal analysis queue `4` with atomic reservation.
+- **Discovery & structured logging:** `GET /robots.txt` returns `Disallow: /`, every response includes `X-Robots-Tag: noindex, nofollow`, and `gofish.ops` emits single-line JSON logs to stdout (`jsonPayload.event="limit_hit" | "room_created" | "room_kept" | "room_deleted"`) with no passphrases, player names, room IDs, session IDs, or raw IPs (normal `/state` polls are never logged).
 
 ## Deployment Commands Checklist
 
@@ -94,7 +97,7 @@ gcloud run deploy gofish \
   --image="$IMAGE" --region="$REGION" --service-account="$SA_EMAIL" \
   --allow-unauthenticated --cpu=1 --memory=1Gi --concurrency=8 \
   --min=0 --max=1 --no-cpu-throttling --timeout=30 --port=8080 \
-  --set-env-vars="GOFISH_STORAGE_BACKEND=firestore,GOFISH_FIRESTORE_COLLECTION=gofish_families,GOFISH_SECURE_COOKIES=1,GOFISH_TRUST_PROXY=1,GOFISH_MAX_ACTIVE_ROOMS=25,GOFISH_MAX_BOT_WORKERS=1,GOFISH_TORCH_THREADS=1" \
+  --set-env-vars="GOFISH_STORAGE_BACKEND=firestore,GOFISH_FIRESTORE_COLLECTION=gofish_families,GOFISH_SECURE_COOKIES=1,GOFISH_TRUST_PROXY=1,GOFISH_MAX_ACTIVE_ROOMS=5,GOFISH_MAX_TOTAL_ROOMS=20,GOFISH_MAX_BOT_WORKERS=1,GOFISH_TORCH_THREADS=1,GOFISH_REQUIRE_ROOM_FOR_LAB=1" \
   --set-secrets="GOFISH_SECRET_KEY=gofish-secret-key:1,GOFISH_SERVER_PEPPER=gofish-server-pepper:1,GOFISH_CREATE_ROOM_CODE=gofish-create-room-code:1"
 ```
 
