@@ -307,7 +307,13 @@ class FamilyStore:
     return elo_deltas
 
   def record_deal_analysis(
-      self, game_id, match_players, winner_idx, expected_win_probs, play_qualities=None
+      self,
+      game_id,
+      match_players,
+      winner_idx,
+      expected_win_probs,
+      play_qualities=None,
+      save=True,
   ):
     """Updates Luck-Adjusted Skill Elo (strictly zero-sum!) from bot deal replays.
 
@@ -397,7 +403,8 @@ class FamilyStore:
         oldest_key = next(iter(analyzed_map))
         del analyzed_map[oldest_key]
 
-    self._save()
+    if save:
+      self._save()
     return skill_deltas
 
   def record_deal_report(self, report, max_items=5):

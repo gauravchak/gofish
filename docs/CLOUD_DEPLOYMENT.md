@@ -1,64 +1,105 @@
 # Cloud Run & Firestore Deployment Guide
 
-This document summarizes the production architecture, required secrets, and anti-abuse limits for hosting **Two-Sets-of-3 (6-Card Family Rummy)** on Google Cloud Run with Cloud Firestore.
+This document summarizes the production architecture, required secrets, anti-abuse controls, and safe deployment checklist for hosting **Two-Sets-of-3 (6-Card Family Rummy)** on Google Cloud Run with Cloud Firestore.
 
-## Architecture Overview
+## Architecture & Cost Profile
 
-- **Single-process Cloud Run service:** Live room state (`RoomManager.rooms`), background bot workers, ephemeral chat outboxes, and the deal-analysis executor live in RAM inside one process. Deploy with:
-  - `--max-instances=1` (mandatory)
-  - `--no-cpu-throttling` (so background bot turns and post-game analysis finish promptly)
-  - `--memory=1Gi` and `--cpu=1`
-  - Health probe: `GET /healthz` (returns `200 {"ok": true}`, unauthenticated, unthrottled)
-  - Gunicorn command (in `Dockerfile`): `gunicorn --workers 1 --threads 8 --timeout 30 --bind 0.0.0.0:${PORT:-8080} app:app` (do **not** use `--preload`).
-- **Zero-knowledge Firestore storage:** When `GOFISH_STORAGE_BACKEND=firestore`, `FirestoreRoomStorage` stores **only** opaque binary blobs in the `gofish_families` collection (configurable via `GOFISH_FIRESTORE_COLLECTION`):
-  - Document ID: opaque `room_id = HMAC-SHA256(GOFISH_SERVER_PEPPER, "room:" + normalized_phrase)[:32]`
-  - Document fields: `blob` (`b"GF2\x00" + 12-byte nonce + AES-256-GCM(zlib(compact_json))`) and `updated_at` (Unix timestamp). Roughly 8× smaller than pretty-printed JSON; legacy `GF1\x00` blobs remain read-compatible.
-  - Size & write efficiency: `MAX_ROOM_PLAINTEXT_BYTES` (`256 KB`) and `MAX_ROOM_BLOB_BYTES` (`128 KB`) automatically strip `turn_log` / trim oldest `recent_deal_analyses` before encrypting, and bounded `zlib` decompression prevents zip-bomb expansion after authentication. `FirestoreRoomStorage.write()` and `.delete()` perform zero extra pre-reads (`_cached_count` is invalidated).
-  - Plaintext family names, Elo ratings, and match histories never leave RAM unencrypted.
-  - Onboarding tour rooms run **purely in RAM** (`ephemeral=True`) and only write to Firestore if the user explicitly chooses to keep the room via `POST /api/keep_onboarding_room`.
-- **CPU-only PyTorch & cached inference:** `Dockerfile` installs the CPU PyTorch wheel (`https://download.pytorch.org/whl/cpu`) and pins `OMP_NUM_THREADS=1`, `MKL_NUM_THREADS=1`, and `GOFISH_TORCH_THREADS=1`. `bots.create_bot()` caches loaded model weights once per process in eval mode and clones lightweight per-call wrappers.
+- **Scale-to-zero single-instance Cloud Run (`--min=0 --max=1`):**
+  - Target cost: **~\$0–\$3/month** for small family/friends usage (stays mostly within GCP free tier; ~3–5s cold start after 15 min idle).
+  - Live game state, bot policies, chat outboxes, and the analysis queue live in RAM inside **one** process (`gunicorn --workers 1 --threads 8 --timeout 30`, **no `--preload`**).
+  - **Trade-off disclosure:** Cloud Run can occasionally restart or replace an instance (and `--max=1` should be set at the **service** level, avoiding traffic splitting). A restart ends an in-progress hand, while all completed match histories, player profiles, and Elo ratings remain safely encrypted in Firestore.
+  - Flags: `--min=0 --max=1 --concurrency=8 --cpu=1 --memory=1Gi --no-cpu-throttling --timeout=30`
+  - Health probes: `GET /healthz` (fast liveness) and `GET /healthz?check_storage=1` (verifies Firestore read access; returns `503` on failure).
+- **Passphrase-protected, application-decrypted Firestore storage:**
+  - Not cryptographic zero-knowledge against a compromised app server (the server derives the key in RAM during active play), **but** Firestore-only dumps and IAM admins without the phrase see only opaque blobs.
+  - Document ID: `room_id = HMAC-SHA256(GOFISH_SERVER_PEPPER, "room:" + normalized_phrase)[:32]`
+  - Document fields: `blob` (`b"GF2\x00" + 12-byte nonce + AES-256-GCM(zlib(compact_json))`), integer `version` (optimistic concurrency), and `updated_at`.
+  - Cold unlocks perform **1** Firestore read (`read_with_version`); post-game deal analysis combines Elo + report into **1** write; `write()`/`delete()` perform **0** extra pre-reads.
+  - Hard size bounds: `MAX_ROOM_PLAINTEXT_BYTES = 256 KB`, `MAX_ROOM_BLOB_BYTES = 128 KB`. Trimming works on a **copy** before saving (`turn_log` oldest-to-newest → oldest deal analyses → `recent_results` to 20) and commits only after write success.
+  - `GF2\x00` decryption authenticates AES-GCM **first**, then enforces bounded `zlib` decompression plus `decomp.eof` and `not decomp.unused_data`. Legacy `GF1\x00` blobs remain read-compatible.
+  - Optimistic concurrency: writes check `expected_version` / `last_update_time`, reload + merge on `StorageConflictError`, and retry transient storage errors with exponential backoff (preserving `dirty=True` on failure without marking a match durably saved).
+  - Onboarding tour rooms run **purely in RAM** (`ephemeral=True`) unless explicitly kept via `POST /api/keep_onboarding_room`.
+  - Persistent rooms can be permanently deleted by re-entering their exact secret phrase via `POST /api/delete_room` (UI: `🗑 Delete` button in the family room bar).
+- **66-bit generated passphrases:**
+  - [static/wordlist.js](../static/wordlist.js) contains 2,048 distinct family-friendly lowercase ASCII words.
+  - [static/app.js](../static/app.js) selects 6 independent words (`2048^6` = **66 bits** of entropy) via rejection-sampled `window.crypto.getRandomValues()` only — fails closed if Web Crypto is unavailable (no `Math.random()` or hardcoded fallback).
+- **Strict CSP (no inline scripts):**
+  - All JS lives in `static/wordlist.js`, `static/app.js`, and `static/league.js` with `addEventListener` bindings, allowing `script-src 'self'` (no `'unsafe-inline'`, no `'unsafe-eval'`).
+- **Deterministic CPU-only PyTorch:**
+  - `Dockerfile` installs `torch==2.15.0` explicitly from `--index-url https://download.pytorch.org/whl/cpu`, pins `requirements.txt` / `requirements-cloud.txt`, sets `OMP_NUM_THREADS=1`, `MKL_NUM_THREADS=1`, `GOFISH_TORCH_THREADS=1`, and calls `torch.set_num_interop_threads(1)`.
+  - Background bot workers share `BOT_INFERENCE_SEMAPHORE`, validate returned actions against `legal_actions`, and fall back to a legal move (`HeuristicBot` for discard) on error/exception so games never stall.
 
-## Required Environment Variables / Secret Manager Secrets
+## Required Environment Variables & Secrets
+
+- Unknown `GOFISH_STORAGE_BACKEND` values fail fast (`ValueError`). On Cloud Run (`K_SERVICE` set), only `firestore` is permitted.
+- In Firestore mode, `GOFISH_SECRET_KEY` and `GOFISH_SERVER_PEPPER` **must** be present, `>= 32` bytes, and pass a distinct-byte entropy check (`RuntimeError` at startup otherwise).
 
 | Variable | Required | Description |
 | --- | --- | --- |
-| `GOFISH_SECRET_KEY` | **Yes** (Secret Manager) | Random 32+ byte secret used to sign Flask session cookies. **Startup fails fast (`RuntimeError`) if missing in Firestore mode.** |
-| `GOFISH_SERVER_PEPPER` | **Yes** (Secret Manager) | Random 32+ byte server pepper used to derive `room_id` and `scrypt` salt. **Losing or rotating this permanently orphans existing encrypted rooms. Startup fails fast (`RuntimeError`) if missing in Firestore mode.** |
-| `GOFISH_STORAGE_BACKEND` | Yes | Set to `firestore` on Cloud Run (`file` is the local default). |
+| `GOFISH_SECRET_KEY` | **Yes** (Secret Manager) | Random 32-byte hex (`openssl rand -hex 32`) signing Flask session cookies (`gofish_session`). |
+| `GOFISH_SERVER_PEPPER` | **Yes** (Secret Manager) | Random 32-byte hex (`openssl rand -hex 32`) deriving `room_id`. **Never rotate casually — back up independently of Firestore; losing it orphans existing rooms.** |
+| `GOFISH_CREATE_ROOM_CODE` | Recommended (Secret Manager) | Invite code required to create new persistent rooms (`hmac.compare_digest`). |
+| `GOFISH_STORAGE_BACKEND` | Yes | `firestore` on Cloud Run (`file` for local dev only). |
 | `GOFISH_FIRESTORE_COLLECTION` | No | Firestore collection name (default: `gofish_families`). |
-| `GOFISH_CREATE_ROOM_CODE` | No | Optional invite code required to create new persistent family rooms (checked with `hmac.compare_digest`). |
-| `GOFISH_SECURE_COOKIES` | Auto on Cloud Run | Forces `Secure` session cookies (`1` in `Dockerfile`, auto-enabled when `K_SERVICE` is set). |
-| `GOFISH_TRUST_PROXY` | Auto on Cloud Run | Enables `ProxyFix(x_for=1, x_proto=1, x_host=1)` so rate limiting uses the real client IP (`1` in `Dockerfile`, auto-enabled when `K_SERVICE` is set). |
+| `GOFISH_MAX_ACTIVE_ROOMS` | No | `25` in `Dockerfile` (idle-only eviction; returns `503` if all rooms are active). |
+| `GOFISH_MAX_BOT_WORKERS` | No | `1` in `Dockerfile` (coordinates with `BOT_INFERENCE_SEMAPHORE(2)`). |
+| `GOFISH_GLOBAL_CREATE_ROOM_LIMIT` | No | Global persistent-room creations/hr across all IPs (default: `20`). |
 
-## Anti-Abuse Limits & Throttles
+## Anti-Abuse & Security Controls
 
-All limits are bounded in memory (`OrderedDict` LRU buckets, `max_keys=5000`) and return HTTP `429` / `503` / `403` JSON errors:
+- **ProxyFix:** `ProxyFix(app.wsgi_app, x_for=1, x_proto=1)` (`x_host` intentionally untrusted). Verify actual `X-Forwarded-For` headers in staging.
+- **CSRF & JSON guard:** Exact parsed-origin check for `Origin` and `Referer` (scheme + hostname + effective port), `Sec-Fetch-Site` check, `415` on non-JSON POST bodies, `400` on non-object JSON payloads, and `413` over `16 KB`.
+- **Rate limits (bounded LRU `max_keys=5000`):** enter `8/min/IP`, create `3/hr/IP` + `20/hr` global, onboarding `4/hr/IP`, `/api/ask_bot` `6/min` + `30/hr/IP`, `/api/phone_a_friend` `6/min/IP` (`1`/step, `8`/game, quota committed only after semaphore acquired), `/state` `180/min/IP`, mutations `120/min/IP`.
+- **Caps:** `500` stored rooms, `32` human players / `64` total profiles per room, `300s` bot worker wall-clock, `'fast'` disabled for all-bot arenas, async deal analysis queue `4` with atomic reservation.
 
-| Limit | Default | Env Override | Notes |
-| --- | --- | --- | --- |
-| Room unlock / enter attempts | `8` / 60s / IP | `GOFISH_ENTER_RATE_LIMIT` | Runs before `scrypt` |
-| Persistent room creations | `3` / 3600s / IP | `GOFISH_CREATE_ROOM_LIMIT` | Also checked on `keep_onboarding_room` |
-| Onboarding tour rooms | `4` / 3600s / IP | `GOFISH_ONBOARDING_LIMIT` | RAM-only until kept |
-| `/api/ask_bot` burst | `6` / 60s / IP | `GOFISH_ASK_BOT_LIMIT` | Strictly validates 6+1 int card IDs (`400`) |
-| `/api/ask_bot` hourly | `30` / 3600s / IP | `GOFISH_ASK_BOT_HOURLY_LIMIT` | Caps search depth (`TreeBot` sample=6, `ISMCTS` worlds=8) |
-| `/api/phone_a_friend` | `6` / 60s / IP | — | Max 1 tip per `(game_id, step)` and 8 tips/game per player |
-| `GET /state` polling | `180` / 60s / IP | `GOFISH_STATE_RATE_LIMIT` | Frontend pauses polling when locked or tab hidden |
-| Room mutation routes | `120` / 60s / IP | — | Shared across gameplay & lobby POST routes |
-| Active rooms in RAM | `100` | `GOFISH_MAX_ACTIVE_ROOMS` | Evicts oldest idle room before returning `503` |
-| Total rooms in storage | `500` | `GOFISH_MAX_TOTAL_ROOMS` | Cached Firestore count (30s TTL) |
-| Saved human players / room | `32` | `GOFISH_MAX_PLAYERS_PER_ROOM` | Prevents unbounded profile growth |
-| Total saved profiles / room (incl. bots) | `64` | — | `DEFAULT_MAX_TOTAL_PLAYERS`; lobby bots use lowest-unused `#2..#4` suffixes and do not trigger disk/Firestore writes until a match finishes |
-| Encrypted room blob cap | `256 KB` plaintext / `128 KB` blob | — | `GF2\x00` compact JSON + `zlib`; auto-trims oldest `recent_deal_analyses` if exceeded |
-| Concurrent bot workers | `6` | `GOFISH_MAX_BOT_WORKERS` | 300s max wall-clock per worker; `'fast'` disabled for all-bot arenas |
-| `scrypt` concurrency | `2` | — | `BoundedSemaphore(2)`, 0.5s timeout -> `503` |
-| Bot inference concurrency | `2` | — | `BoundedSemaphore(2)`, 0.5s timeout -> `429` |
-| Deal analysis queue | `4` | — | Strictly async (`202 pending` -> `200 cached`) |
-| Max request payload | `16 KB` | — | Flask `MAX_CONTENT_LENGTH` (`413`) |
-| Passphrase length | `20..128` chars | — | Rejects >512 raw chars before whitespace splitting |
-| Idle room TTL | `900s` (onboarding: `300s`) | — | Keys wiped from RAM on eviction |
+## Deployment Commands Checklist
 
-## Security Controls
+```bash
+export PROJECT_ID="your-project-id"
+export REGION="us-central1"
+export SA="gofish-runtime"
+export SA_EMAIL="${SA}@${PROJECT_ID}.iam.gserviceaccount.com"
 
-- **CSRF & JSON guard (`before_request`):** Mutating requests reject mismatched `Sec-Fetch-Site`, `Origin`, or `Referer` (`403`) and non-JSON bodies with `Content-Length > 0` (`415`).
-- **Response headers (`after_request`):** `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Permissions-Policy`, strict `Content-Security-Policy`, and `Strict-Transport-Security` on HTTPS.
-- **Privacy:** Human `device_id` values are masked (`null`) in `GET /state` `players[]`; only bot IDs are exposed for lobby management.
+# 1. Enable APIs
+gcloud services enable run.googleapis.com artifactregistry.googleapis.com \
+  cloudbuild.googleapis.com firestore.googleapis.com secretmanager.googleapis.com
+
+# 2. Firestore Native + deletion protection + PITR
+gcloud firestore databases create --location="$REGION" --type=firestore-native --database="(default)"
+gcloud firestore databases update --database="(default)" --delete-protection --enable-pitr
+
+# 3. Dedicated least-privilege runtime SA
+gcloud iam service-accounts create "$SA" --display-name="GoFish Cloud Run runtime"
+gcloud projects add-iam-policy-binding "$PROJECT_ID" \
+  --member="serviceAccount:${SA_EMAIL}" --role="roles/datastore.user"
+
+# 4. Secrets (pin versions!)
+for s in gofish-secret-key gofish-server-pepper gofish-create-room-code; do
+  gcloud secrets create "$s" --replication-policy=automatic
+done
+openssl rand -hex 32 | gcloud secrets versions add gofish-secret-key --data-file=-
+openssl rand -hex 32 | gcloud secrets versions add gofish-server-pepper --data-file=-
+openssl rand -hex 24 | gcloud secrets versions add gofish-create-room-code --data-file=-
+for s in gofish-secret-key gofish-server-pepper gofish-create-room-code; do
+  gcloud secrets add-iam-policy-binding "$s" \
+    --member="serviceAccount:${SA_EMAIL}" --role="roles/secretmanager.secretAccessor"
+done
+
+# 5. Build & deploy (scale-to-zero --min=0 --max=1)
+gcloud artifacts repositories create gofish --repository-format=docker --location="$REGION"
+export IMAGE="${REGION}-docker.pkg.dev/${PROJECT_ID}/gofish/gofish:$(git rev-parse --short HEAD)"
+gcloud builds submit --tag "$IMAGE" .
+gcloud run deploy gofish \
+  --image="$IMAGE" --region="$REGION" --service-account="$SA_EMAIL" \
+  --allow-unauthenticated --cpu=1 --memory=1Gi --concurrency=8 \
+  --min=0 --max=1 --no-cpu-throttling --timeout=30 --port=8080 \
+  --set-env-vars="GOFISH_STORAGE_BACKEND=firestore,GOFISH_FIRESTORE_COLLECTION=gofish_families,GOFISH_SECURE_COOKIES=1,GOFISH_TRUST_PROXY=1,GOFISH_MAX_ACTIVE_ROOMS=25,GOFISH_MAX_BOT_WORKERS=1,GOFISH_TORCH_THREADS=1" \
+  --set-secrets="GOFISH_SECRET_KEY=gofish-secret-key:1,GOFISH_SERVER_PEPPER=gofish-server-pepper:1,GOFISH_CREATE_ROOM_CODE=gofish-create-room-code:1"
+```
+
+### Post-Deploy Operational Checklist
+
+- Set **deny-all** Firestore Security Rules for direct client access (`allow read, write: if false;`) — the Python server client uses IAM.
+- Configure **daily Firestore backups** (14-day retention) and test restoring + decrypting using backed-up `GOFISH_SERVER_PEPPER`.
+- Set a **\$25 monthly billing budget alert** (50% / 90% / 100%). Note: alerts notify but do not automatically cap spend.
+- Verify `GET /healthz?check_storage=1` returns `200`, test `X-Forwarded-For` resolution, and verify a room persists across a revision restart.

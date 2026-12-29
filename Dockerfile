@@ -8,19 +8,22 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     GOFISH_STORAGE_BACKEND=firestore \
     GOFISH_SECURE_COOKIES=1 \
     GOFISH_TRUST_PROXY=1 \
+    GOFISH_MAX_ACTIVE_ROOMS=25 \
+    GOFISH_MAX_BOT_WORKERS=1 \
     PORT=8080
 
 WORKDIR /app
 
 COPY requirements.txt requirements-cloud.txt ./
 RUN pip install --no-cache-dir -r requirements.txt -r requirements-cloud.txt \
-    && pip install --no-cache-dir --extra-index-url https://download.pytorch.org/whl/cpu "torch>=2.5"
+    && pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu "torch==2.15.0"
 
 COPY app.py ./
 COPY bots/ ./bots/
 COPY game/ ./game/
 COPY ml/ ./ml/
 COPY models/ ./models/
+COPY static/ ./static/
 COPY templates/ ./templates/
 
 RUN useradd --create-home --shell /usr/sbin/nologin appuser \

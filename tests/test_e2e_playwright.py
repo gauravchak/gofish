@@ -46,6 +46,10 @@ class TestPlaywrightE2E(unittest.TestCase):
             page_b = ctx_bob.new_page()
             page_o = ctx_obs.new_page()
             page_f2 = ctx_other_family.new_page()
+            csp_errors = []
+            for pg in (page_a, page_b, page_o, page_f2):
+              pg.on('console', lambda m: csp_errors.append(m.text) if 'Content Security Policy' in m.text else None)
+              pg.on('pageerror', lambda e: csp_errors.append(str(e)))
 
             # 1. Alice hits landing gate; short phrase rejected; valid phrase prompts confirm.
             page_a.goto(base_url, wait_until='domcontentloaded')
@@ -127,6 +131,16 @@ class TestPlaywrightE2E(unittest.TestCase):
             page_a.click('#stopGameBtn')
             page_a.locator('#lobbyBox').wait_for(state='visible')
             page_o.locator('#lobbyBox').wait_for(state='visible')
+
+            # 7. Persistent room deletion modal requires matching phrase and deletes cleanly.
+            page_f2.click('#deleteRoomBtn')
+            page_f2.locator('#deleteRoomModal').wait_for(state='visible')
+            page_f2.fill('#deletePhraseInput', phrase2)
+            page_f2.click('#confirmDeleteRoomBtn')
+            page_f2.locator('#gateBox').wait_for(state='visible')
+            page_f2.locator('#gateNotice').wait_for(state='visible')
+            self.assertIn('permanently deleted', page_f2.inner_text('#gateNotice'))
+            self.assertEqual(csp_errors, [])
           finally:
             browser.close()
       finally:
@@ -276,10 +290,10 @@ class TestPlaywrightE2E(unittest.TestCase):
             page.locator('#tourCard').wait_for(state='visible')
             self.assertIn('Welcome to Family Rummy', page.inner_text('#tourTitle'))
 
-            # Step 1: Random passphrase auto-generated.
+            # Step 1: Random 6-word passphrase auto-generated (66 bits).
             page.click('#tourActions button:has-text("Start Tour")')
             page.wait_for_function(
-                "() => document.getElementById('phraseInput').value.trim().length >= 20"
+                "() => document.getElementById('phraseInput').value.trim().split(/\\s+/).length === 6"
             )
             page.click('#tourActions button:has-text("Next")')
 

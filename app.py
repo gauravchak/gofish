@@ -3,25 +3,29 @@
 from collections import OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor
 import copy
+from datetime import timedelta
 import hmac
 import json
 import os
 import random
 import threading
 import time
+from urllib.parse import urlsplit
 import uuid
 
 from flask import Flask, jsonify, render_template, request, session
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 from bots import BOT_OPTIONS, BOT_STARTING_ELO, MODELS_DIR, choose_bot_for_elo, create_bot
-from bots.heuristic import get_next_player_hints, get_unseen_mask, score_hand
+from bots.heuristic import HeuristicBot, get_next_player_hints, get_unseen_mask, score_hand
 from bots.ismcts_bot import ISMCTSBot
 from bots.tree_bot import TreeBot
 from game import GameEngine
 from game.analyzer import analyze_completed_deal, estimate_opening_win_probs
 from game.crypto_store import (
     EncryptedFamilyStore,
+    FirestoreRoomStorage,
+    SUPPORTED_STORAGE_BACKENDS,
     create_room_storage,
     derive_room_credentials,
     load_or_create_secret,
@@ -43,10 +47,14 @@ CHAT_COOLDOWN_S = 0.8
 CHAT_RELAY_TTL_S = 20.0
 ROOM_IDLE_TTL_S = 900.0
 ONBOARDING_IDLE_TTL_S = 300.0
+MIN_SECRET_BYTES = 32
 ENTER_RATE_LIMIT_MAX = int(os.environ.get('GOFISH_ENTER_RATE_LIMIT', '8'))
 ENTER_RATE_LIMIT_WINDOW_S = 60.0
 CREATE_ROOM_RATE_LIMIT_MAX = int(os.environ.get('GOFISH_CREATE_ROOM_LIMIT', '3'))
 CREATE_ROOM_RATE_LIMIT_WINDOW_S = 3600.0
+GLOBAL_CREATE_ROOM_LIMIT = int(
+    os.environ.get('GOFISH_GLOBAL_CREATE_ROOM_LIMIT', '20')
+)
 ONBOARDING_RATE_LIMIT_MAX = int(os.environ.get('GOFISH_ONBOARDING_LIMIT', '4'))
 ONBOARDING_RATE_LIMIT_WINDOW_S = 3600.0
 ASK_BOT_RATE_LIMIT_MAX = int(os.environ.get('GOFISH_ASK_BOT_LIMIT', '6'))
@@ -60,12 +68,12 @@ STATE_RATE_LIMIT_MAX = int(os.environ.get('GOFISH_STATE_RATE_LIMIT', '180'))
 STATE_RATE_LIMIT_WINDOW_S = 60.0
 MUTATION_RATE_LIMIT_MAX = 120
 MUTATION_RATE_LIMIT_WINDOW_S = 60.0
-MAX_ACTIVE_ROOMS_RAM = int(os.environ.get('GOFISH_MAX_ACTIVE_ROOMS', '100'))
+MAX_ACTIVE_ROOMS_RAM = int(os.environ.get('GOFISH_MAX_ACTIVE_ROOMS', '25'))
 MAX_TOTAL_ROOMS_STORAGE = int(os.environ.get('GOFISH_MAX_TOTAL_ROOMS', '500'))
 MAX_PLAYERS_PER_ROOM = int(
     os.environ.get('GOFISH_MAX_PLAYERS_PER_ROOM', str(DEFAULT_MAX_PLAYERS))
 )
-MAX_CONCURRENT_BOT_WORKERS = int(os.environ.get('GOFISH_MAX_BOT_WORKERS', '6'))
+MAX_CONCURRENT_BOT_WORKERS = int(os.environ.get('GOFISH_MAX_BOT_WORKERS', '2'))
 BOT_WORKER_MAX_WALL_S = 300.0
 MAX_ANALYSIS_QUEUE = 4
 SCRYPT_SEMAPHORE = threading.BoundedSemaphore(2)
@@ -74,6 +82,8 @@ BOT_INFERENCE_SEMAPHORE = threading.BoundedSemaphore(2)
 _IS_CLOUD_RUN = bool(os.environ.get('K_SERVICE'))
 app.config.update(
     MAX_CONTENT_LENGTH=16 * 1024,
+    SESSION_COOKIE_NAME='gofish_session',
+    PERMANENT_SESSION_LIFETIME=timedelta(days=14),
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE='Lax',
     SESSION_COOKIE_SECURE=(
@@ -82,11 +92,29 @@ app.config.update(
 )
 
 if os.environ.get('GOFISH_TRUST_PROXY') == '1' or _IS_CLOUD_RUN:
-  app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
+  app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1)
 
 
 def _client_ip():
   return (request.remote_addr or 'unknown').strip()[:64]
+
+
+def _origin_tuple(url_str):
+  """Returns normalized (scheme, hostname, effective_port) or None if invalid."""
+  if not isinstance(url_str, str) or not url_str.strip():
+    return None
+  try:
+    parts = urlsplit(url_str.strip())
+  except ValueError:
+    return None
+  scheme = (parts.scheme or '').lower()
+  hostname = (parts.hostname or '').lower()
+  if not scheme or not hostname:
+    return None
+  port = parts.port
+  if port is None:
+    port = 443 if scheme == 'https' else (80 if scheme == 'http' else None)
+  return (scheme, hostname, port)
 
 
 def _get_create_room_code():
@@ -117,23 +145,32 @@ def _csrf_and_json_guard():
         jsonify({'ok': False, 'error': 'Cross-origin request blocked.'}),
         403,
     )
-  host_origin = request.host_url.rstrip('/')
+  host_origin = _origin_tuple(request.host_url)
   origin = request.headers.get('Origin')
   if origin is not None:
-    if origin.rstrip('/') != host_origin:
+    if host_origin is None or _origin_tuple(origin) != host_origin:
       return (
           jsonify({'ok': False, 'error': 'Cross-origin request blocked.'}),
           403,
       )
   else:
     referer = request.headers.get('Referer')
-    if referer and not referer.startswith(request.host_url):
+    if referer and (
+        host_origin is None or _origin_tuple(referer) != host_origin
+    ):
       return (
           jsonify({'ok': False, 'error': 'Cross-origin request blocked.'}),
           403,
       )
-  if (request.content_length or 0) > 0 and not request.is_json:
-    return jsonify({'ok': False, 'error': 'JSON Content-Type required.'}), 415
+  if (request.content_length or 0) > 0:
+    if not request.is_json:
+      return jsonify({'ok': False, 'error': 'JSON Content-Type required.'}), 415
+    parsed = request.get_json(silent=True)
+    if not isinstance(parsed, dict):
+      return (
+          jsonify({'ok': False, 'error': 'JSON object body required.'}),
+          400,
+      )
   return None
 
 
@@ -147,7 +184,7 @@ def _apply_security_headers(response):
   )
   response.headers['Content-Security-Policy'] = (
       "default-src 'self'; "
-      "script-src 'self' 'unsafe-inline'; "
+      "script-src 'self'; "
       "style-src 'self' 'unsafe-inline'; "
       "img-src 'self' data:; "
       "connect-src 'self'; "
@@ -220,32 +257,55 @@ def _read_json_cached(path):
   return data
 
 
+def _storage_backend_name():
+  backend = os.environ.get('GOFISH_STORAGE_BACKEND', 'file').strip().lower()
+  if backend not in SUPPORTED_STORAGE_BACKENDS:
+    raise ValueError(
+        f'Unsupported GOFISH_STORAGE_BACKEND {backend!r}; expected one of {SUPPORTED_STORAGE_BACKENDS}'
+    )
+  if os.environ.get('K_SERVICE') and backend != 'firestore':
+    raise RuntimeError(
+        'Cloud Run requires GOFISH_STORAGE_BACKEND=firestore'
+    )
+  return backend
+
+
 def _is_firestore_backend():
-  return (
-      os.environ.get('GOFISH_STORAGE_BACKEND', 'file').strip().lower()
-      == 'firestore'
-  )
+  return _storage_backend_name() == 'firestore'
+
+
+def _validate_secret_material(env_name, raw_val):
+  if not raw_val or not raw_val.strip():
+    raise RuntimeError(
+        f'{env_name} must be set when GOFISH_STORAGE_BACKEND=firestore'
+    )
+  secret_bytes = raw_val.strip().encode('utf-8')
+  if len(secret_bytes) < MIN_SECRET_BYTES:
+    raise RuntimeError(
+        f'{env_name} must be at least {MIN_SECRET_BYTES} bytes long'
+    )
+  if len(set(secret_bytes)) < 8:
+    raise RuntimeError(
+        f'{env_name} does not appear to have sufficient entropy'
+    )
+  return secret_bytes
 
 
 def _init_secret_key():
   env_key = os.environ.get('GOFISH_SECRET_KEY')
+  if _is_firestore_backend():
+    return _validate_secret_material('GOFISH_SECRET_KEY', env_key)
   if env_key and env_key.strip():
     return env_key.strip().encode('utf-8')
-  if _is_firestore_backend():
-    raise RuntimeError(
-        'GOFISH_SECRET_KEY must be set when GOFISH_STORAGE_BACKEND=firestore'
-    )
   return load_or_create_secret(os.path.join(DATA_DIR, '.flask_secret'), 32)
 
 
 def _init_server_pepper():
   env_pepper = os.environ.get('GOFISH_SERVER_PEPPER')
+  if _is_firestore_backend():
+    return _validate_secret_material('GOFISH_SERVER_PEPPER', env_pepper)
   if env_pepper and env_pepper.strip():
     return env_pepper.strip().encode('utf-8')
-  if _is_firestore_backend():
-    raise RuntimeError(
-        'GOFISH_SERVER_PEPPER must be set when GOFISH_STORAGE_BACKEND=firestore'
-    )
   return load_or_create_secret(os.path.join(DATA_DIR, '.server_pepper'), 32)
 
 
@@ -415,6 +475,9 @@ class RoomManager:
     self.create_room_limiter = RateLimiter(
         CREATE_ROOM_RATE_LIMIT_MAX, CREATE_ROOM_RATE_LIMIT_WINDOW_S
     )
+    self.global_create_room_limiter = RateLimiter(
+        GLOBAL_CREATE_ROOM_LIMIT, CREATE_ROOM_RATE_LIMIT_WINDOW_S, max_keys=10
+    )
     self.onboarding_limiter = RateLimiter(
         ONBOARDING_RATE_LIMIT_MAX, ONBOARDING_RATE_LIMIT_WINDOW_S
     )
@@ -439,18 +502,28 @@ class RoomManager:
     return self.enter_limiter.allow(remote_addr)
 
   def _evict_oldest_idle_locked(self):
-    """Evicts the least-recently-used idle room. Caller holds registry_lock."""
+    """Evicts the least-recently-used genuinely idle room. Caller holds registry_lock."""
+    now = time.monotonic()
     oldest_rid = None
     oldest_at = float('inf')
     for rid, room in self.rooms.items():
       if room.bot_worker_running or room.deal_analysis_in_flight_game_id:
+        continue
+      ttl = ONBOARDING_IDLE_TTL_S if room.is_onboarding else ROOM_IDLE_TTL_S
+      if (now - room.last_active_at) < ttl:
         continue
       if room.last_active_at < oldest_at:
         oldest_at = room.last_active_at
         oldest_rid = rid
     if oldest_rid is None:
       return None
-    room = self.rooms.pop(oldest_rid)
+    room = self.rooms[oldest_rid]
+    if not room.is_onboarding and getattr(room.family_store, 'dirty', False):
+      try:
+        room.family_store.flush_if_dirty()
+      except Exception:  # pylint: disable=broad-except
+        return None
+    del self.rooms[oldest_rid]
     with room.lock:
       room.deleted = True
       room.family_store.wipe_key()
@@ -487,7 +560,12 @@ class RoomManager:
         room.touch()
         return {'ok': True, 'room': room, 'is_new': False}
 
-      exists = self.storage.exists(room_id)
+      if hasattr(self.storage, 'read_with_version'):
+        initial_blob, initial_version = self.storage.read_with_version(room_id)
+      else:
+        initial_blob = self.storage.read(room_id)
+        initial_version = 1 if initial_blob is not None else 0
+      exists = initial_blob is not None
       if not exists and not confirm_create:
         return {
             'ok': False,
@@ -526,6 +604,12 @@ class RoomManager:
                 'error': 'Too many new family rooms created from this connection. Try again later.',
                 'status': 429,
             }
+          if not self.global_create_room_limiter.allow('global'):
+            return {
+                'ok': False,
+                'error': 'Too many new family rooms created recently. Try again later.',
+                'status': 429,
+            }
           if self.storage.count() >= MAX_TOTAL_ROOMS_STORAGE:
             return {
                 'ok': False,
@@ -552,6 +636,8 @@ class RoomManager:
             storage=self.storage,
             ephemeral=ephemeral_onboarding,
             max_players=MAX_PLAYERS_PER_ROOM,
+            initial_blob=initial_blob,
+            initial_version=initial_version,
         )
       except ValueError as exc:
         return {'ok': False, 'error': str(exc), 'status': 400}
@@ -644,6 +730,10 @@ class RoomManager:
 
 
 room_manager = RoomManager(data_dir=DATA_DIR)
+if _is_firestore_backend() and not isinstance(
+    room_manager.storage, FirestoreRoomStorage
+):
+  raise RuntimeError('Expected FirestoreRoomStorage when backend=firestore')
 
 
 def _room_reaper_loop():
@@ -683,13 +773,30 @@ def _require_room():
 
 
 def get_json_body():
-  return request.get_json(silent=True) or {}
+  data = request.get_json(silent=True)
+  return data if isinstance(data, dict) else {}
+
+
+def _safe_bot_fallback(obs, phase):
+  legal = list(obs.get('legal_actions') or [])
+  if not legal:
+    return None
+  if phase == 'DRAW':
+    return legal[0]
+  try:
+    cand = HeuristicBot().choose_discard(obs)
+    if cand in legal:
+      return cand
+  except Exception:  # pylint: disable=broad-except
+    pass
+  return legal[0]
 
 
 def _bot_turn_loop(room, rm=None):
   """Background worker that plays computer turns one paced step at a time."""
   started_at = time.monotonic()
   owner_rm = rm if rm is not None else room_manager
+  consecutive_failures = 0
   try:
     while True:
       if (time.monotonic() - started_at) > BOT_WORKER_MAX_WALL_S:
@@ -707,15 +814,36 @@ def _bot_turn_loop(room, rm=None):
         expected_step = room.engine.step_count
         phase = room.engine.phase
         obs = room.engine.get_observation(current_idx)
+        legal_actions = list(obs.get('legal_actions') or [])
         step_delay = BOT_SPEED_PRESETS.get(room.bot_speed_key, 0.65)
 
       t0 = time.monotonic()
-      action = (
-          policy.choose_draw(obs)
-          if phase == 'DRAW'
-          else policy.choose_discard(obs)
-      )
-      thought = getattr(policy, 'last_thought', '')
+      action = None
+      thought = ''
+      acquired = BOT_INFERENCE_SEMAPHORE.acquire(timeout=2.0)
+      try:
+        if acquired:
+          try:
+            action = (
+                policy.choose_draw(obs)
+                if phase == 'DRAW'
+                else policy.choose_discard(obs)
+            )
+            thought = getattr(policy, 'last_thought', '')
+          except Exception:  # pylint: disable=broad-except
+            action = _safe_bot_fallback(obs, phase)
+            thought = ''
+        else:
+          action = _safe_bot_fallback(obs, phase)
+      finally:
+        if acquired:
+          BOT_INFERENCE_SEMAPHORE.release()
+
+      if action not in legal_actions:
+        action = _safe_bot_fallback(obs, phase)
+      if action is None:
+        return
+
       remaining_delay = step_delay - (time.monotonic() - t0)
       if remaining_delay > 0:
         time.sleep(remaining_delay)
@@ -731,9 +859,23 @@ def _bot_turn_loop(room, rm=None):
           return
 
         if phase == 'DRAW':
-          room.engine.draw(current_idx, action)
+          res = room.engine.draw(current_idx, action)
         else:
-          room.engine.discard(current_idx, action, by_index=False)
+          res = room.engine.discard(current_idx, action, by_index=False)
+        if not res.get('ok'):
+          fallback = _safe_bot_fallback(obs, phase)
+          if fallback is not None and fallback != action:
+            res = (
+                room.engine.draw(current_idx, fallback)
+                if phase == 'DRAW'
+                else room.engine.discard(current_idx, fallback, by_index=False)
+            )
+        if not res.get('ok'):
+          consecutive_failures += 1
+          if consecutive_failures >= 3:
+            return
+          continue
+        consecutive_failures = 0
         if thought:
           room.last_bot_thought = f'{current_player["name"]}: {thought}'
         game_finished = room.engine.winner is not None
@@ -774,20 +916,29 @@ def schedule_bot_turn_if_needed(room):
   return True
 
 
-def _compute_and_record_deal_analysis(room, expected_game_id=None, rm=None):
+def _compute_and_record_deal_analysis(
+    room, expected_game_id=None, rm=None, already_reserved=False
+):
   """Computes Luck-vs-Skill bot replay and records Bridge-style alpha/skill."""
   game_id = None
   with room.lock:
     if room.deleted or not room.engine.started or room.engine.winner is None:
+      if already_reserved and expected_game_id is not None:
+        if room.deal_analysis_in_flight_game_id == expected_game_id:
+          room.deal_analysis_in_flight_game_id = None
       return None
     if expected_game_id is not None and room.engine.game_id != expected_game_id:
+      if already_reserved and room.deal_analysis_in_flight_game_id == expected_game_id:
+        room.deal_analysis_in_flight_game_id = None
       return None
     if (
         room.last_deal_analysis is not None
         and room.last_deal_analysis.get('game_id') == room.engine.game_id
     ):
+      if already_reserved and room.deal_analysis_in_flight_game_id == room.engine.game_id:
+        room.deal_analysis_in_flight_game_id = None
       return room.last_deal_analysis
-    if room.deal_analysis_in_flight_game_id == room.engine.game_id:
+    if not already_reserved and room.deal_analysis_in_flight_game_id == room.engine.game_id:
       return None
 
     game_id = room.engine.game_id
@@ -842,6 +993,7 @@ def _compute_and_record_deal_analysis(room, expected_game_id=None, rm=None):
           winner_idx,
           report['expected_win_probs'],
           play_qualities=play_qualities,
+          save=False,
       )
       players_db = room.family_store.data.get('players', {})
       for rep in report['players']:
@@ -876,9 +1028,12 @@ def _compute_and_record_deal_analysis(room, expected_game_id=None, rm=None):
 def _run_scheduled_deal_analysis(room, target_game_id, rm):
   try:
     _compute_and_record_deal_analysis(
-        room, expected_game_id=target_game_id, rm=None
+        room, expected_game_id=target_game_id, rm=None, already_reserved=True
     )
   finally:
+    with room.lock:
+      if room.deal_analysis_in_flight_game_id == target_game_id:
+        room.deal_analysis_in_flight_game_id = None
     with rm.registry_lock:
       rm.analysis_pending_count = max(0, rm.analysis_pending_count - 1)
 
@@ -904,8 +1059,12 @@ def schedule_deal_analysis_if_needed(room, force=False):
       if not has_human:
         return False
     target_game_id = room.engine.game_id
+    room.deal_analysis_in_flight_game_id = target_game_id
   with rm.registry_lock:
     if rm.analysis_pending_count >= MAX_ANALYSIS_QUEUE:
+      with room.lock:
+        if room.deal_analysis_in_flight_game_id == target_game_id:
+          room.deal_analysis_in_flight_game_id = None
       return False
     rm.analysis_pending_count += 1
   rm.analyze_executor.submit(
@@ -926,7 +1085,17 @@ def _check_mutation_limit():
 # --- WEB ROUTES ---
 @app.route('/healthz')
 def healthz():
-  return jsonify({'ok': True}), 200
+  payload = {'ok': True, 'backend': _storage_backend_name()}
+  if request.args.get('check_storage') == '1':
+    try:
+      if hasattr(room_manager.storage, 'ping'):
+        room_manager.storage.ping()
+    except Exception as exc:  # pylint: disable=broad-except
+      return (
+          jsonify({'ok': False, 'backend': payload['backend'], 'error': str(exc)}),
+          503,
+      )
+  return jsonify(payload), 200
 
 
 @app.route('/')
@@ -1014,6 +1183,64 @@ def api_end_onboarding():
   return jsonify({'ok': True, 'deleted': deleted})
 
 
+@app.route('/api/delete_room', methods=['POST'])
+def api_delete_room():
+  """Deletes the current family room after re-verifying its secret phrase."""
+  limited = _check_mutation_limit()
+  if limited:
+    return limited
+  if not room_manager.check_rate_limit(_client_ip()):
+    return (
+        jsonify({
+            'ok': False,
+            'error': 'Too many attempts. Wait a minute and try again.',
+        }),
+        429,
+    )
+  room, err = _require_room()
+  if err:
+    return err
+  body = get_json_body()
+  if body.get('confirm') is not True:
+    return (
+        jsonify({
+            'ok': False,
+            'error': 'Explicit confirmation is required to delete this room.',
+        }),
+        400,
+    )
+  phrase = body.get('phrase', '')
+  ok, msg = validate_passphrase(phrase)
+  if not ok:
+    return jsonify({'ok': False, 'error': msg}), 400
+  if not SCRYPT_SEMAPHORE.acquire(timeout=0.5):
+    return (
+        jsonify({
+            'ok': False,
+            'error': 'Server is busy. Please try again in a moment.',
+        }),
+        503,
+    )
+  try:
+    derived_id, _ = derive_room_credentials(phrase, room_manager.pepper)
+  finally:
+    SCRYPT_SEMAPHORE.release()
+  if not hmac.compare_digest(derived_id, room.room_id):
+    return (
+        jsonify({
+            'ok': False,
+            'error': 'Secret phrase does not match this family room.',
+        }),
+        403,
+    )
+  deleted = room_manager.delete_room(
+      room.room_id, only_if_onboarding=False, allow_evicted_disk_cleanup=True
+  )
+  session.pop('room_id', None)
+  session.pop('onboarding_room_id', None)
+  return jsonify({'ok': True, 'deleted': bool(deleted)})
+
+
 @app.route('/api/keep_onboarding_room', methods=['POST'])
 def api_keep_onboarding_room():
   """Converts the temporary onboarding practice room into a permanent room."""
@@ -1035,6 +1262,14 @@ def api_keep_onboarding_room():
           jsonify({
               'ok': False,
               'error': 'Too many new family rooms created from this connection. Try again later.',
+          }),
+          429,
+      )
+    if not room_manager.global_create_room_limiter.allow('global'):
+      return (
+          jsonify({
+              'ok': False,
+              'error': 'Too many new family rooms created recently. Try again later.',
           }),
           429,
       )
@@ -1399,15 +1634,6 @@ def api_phone_a_friend():
           }),
           429,
       )
-    phase = room.engine.phase
-    obs = room.engine.get_observation(p_idx)
-    room.phone_friend_used_steps.add(step_key)
-    room.phone_friend_game_counts[count_key] = used_count + 1
-    if p_idx < len(room.engine.coached_turns):
-      room.engine.coached_turns[p_idx] += 1
-    shown_lbl = (
-        card_label(room.engine.shown[-1]) if room.engine.shown else 'Empty'
-    )
 
   if not BOT_INFERENCE_SEMAPHORE.acquire(timeout=0.5):
     return (
@@ -1418,6 +1644,50 @@ def api_phone_a_friend():
         429,
     )
   try:
+    with room.lock:
+      if (
+          not room.engine.started
+          or room.engine.winner is not None
+          or room.engine.game_id != gid
+          or room.engine.step_count != step
+      ):
+        return (
+            jsonify({'ok': False, 'error': 'Game state changed; try again.'}),
+            409,
+        )
+      p_idx = room.engine.get_player_index(did)
+      if p_idx is None or room.engine.turn != p_idx:
+        return (
+            jsonify({'ok': False, 'error': 'You can only Phone a Friend on your own turn.'}),
+            403,
+        )
+      if step_key in room.phone_friend_used_steps:
+        return (
+            jsonify({
+                'ok': False,
+                'error': 'Coach already advised you on this step.',
+            }),
+            429,
+        )
+      used_count = room.phone_friend_game_counts.get(count_key, 0)
+      if used_count >= PHONE_FRIEND_MAX_PER_GAME:
+        return (
+            jsonify({
+                'ok': False,
+                'error': f'Maximum of {PHONE_FRIEND_MAX_PER_GAME} coach tips reached for this game.',
+            }),
+            429,
+        )
+      phase = room.engine.phase
+      obs = room.engine.get_observation(p_idx)
+      room.phone_friend_used_steps.add(step_key)
+      room.phone_friend_game_counts[count_key] = used_count + 1
+      if p_idx < len(room.engine.coached_turns):
+        room.engine.coached_turns[p_idx] += 1
+      shown_lbl = (
+          card_label(room.engine.shown[-1]) if room.engine.shown else 'Empty'
+      )
+
     if phase == 'DRAW':
       draw_choice = bot.choose_draw(obs)
       thought = getattr(bot, 'last_thought', '') or (
@@ -1495,6 +1765,8 @@ def add_bot_route():
   if err:
     return err
   bot_key = get_json_body().get('bot_key', 'auto')
+  if not isinstance(bot_key, str):
+    return jsonify({'ok': False, 'error': 'Invalid bot key.'}), 400
   with room.lock:
     result = room.add_bot_locked(bot_key)
   return jsonify(result)
@@ -1509,6 +1781,8 @@ def remove_bot_route():
   if err:
     return err
   bot_id = get_json_body().get('bot_id', '')
+  if not isinstance(bot_id, str):
+    return jsonify({'ok': False, 'error': 'Invalid bot id.'}), 400
   with room.lock:
     if bot_id not in room.bot_policies:
       return jsonify({'ok': False, 'error': 'Bot not found.'})
@@ -1533,6 +1807,8 @@ def quick_play_route():
   if not isinstance(raw_name, str):
     raw_name = ''
   bot_key = body.get('bot_key', 'auto')
+  if not isinstance(bot_key, str):
+    return jsonify({'ok': False, 'error': 'Invalid bot key.'}), 400
 
   with room.lock:
     if room.engine.started:
@@ -1563,8 +1839,8 @@ def bot_speed_route():
   if err:
     return err
   speed = get_json_body().get('speed', 'normal')
-  if speed not in BOT_SPEED_PRESETS:
-    return jsonify({'ok': False, 'error': 'Invalid speed preset.'})
+  if not isinstance(speed, str) or speed not in BOT_SPEED_PRESETS:
+    return jsonify({'ok': False, 'error': 'Invalid speed preset.'}), 400
   with room.lock:
     is_bot_arena = bool(
         room.engine.players

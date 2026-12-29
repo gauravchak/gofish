@@ -38,6 +38,10 @@ try:
     torch.set_num_threads(max(1, int(os.environ.get('GOFISH_TORCH_THREADS', '1'))))
   except (RuntimeError, ValueError):
     pass
+  try:
+    torch.set_num_interop_threads(1)
+  except (RuntimeError, ValueError):
+    pass
 except ImportError:
   torch = None
   AlphaZeroLiteBot = None

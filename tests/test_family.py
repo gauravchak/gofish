@@ -873,8 +873,14 @@ class TestFamilyStoreAndElo(unittest.TestCase):
         self.assertEqual(hz.headers.get('Referrer-Policy'), 'no-referrer')
         self.assertIn('Permissions-Policy', hz.headers)
         self.assertIn("default-src 'self'", hz.headers.get('Content-Security-Policy', ''))
+        self.assertIn("script-src 'self';", hz.headers.get('Content-Security-Policy', ''))
+        self.assertNotIn("script-src 'self' 'unsafe-inline'", hz.headers.get('Content-Security-Policy', ''))
 
-        # Cross-origin CSRF checks -> 403
+        hz_chk = c.get('/healthz?check_storage=1')
+        self.assertEqual(hz_chk.status_code, 200)
+        self.assertTrue(hz_chk.get_json()['ok'])
+
+        # Cross-origin CSRF checks (including Referer prefix spoof!) -> 403
         self.assertEqual(
             c.post(
                 '/api/enter_room',
@@ -898,6 +904,20 @@ class TestFamilyStoreAndElo(unittest.TestCase):
                 headers={'Referer': 'https://evil.example/page'},
             ).status_code,
             403,
+        )
+        self.assertEqual(
+            c.post(
+                '/api/enter_room',
+                json={'phrase': 'Two roads diverged in a yellow wood'},
+                headers={'Referer': 'http://localhost.evil.com/page'},
+            ).status_code,
+            403,
+        )
+
+        # Non-object JSON body -> 400
+        self.assertEqual(
+            c.post('/api/enter_room', data='[1, 2, 3]', content_type='application/json').status_code,
+            400,
         )
 
         # Non-JSON POST with body -> 415
@@ -1355,12 +1375,34 @@ class TestFamilyStoreAndElo(unittest.TestCase):
 
   def test_firestore_mode_requires_explicit_secrets(self):
     import app as web_app
+    from game.crypto_store import create_room_storage
 
     saved = {
         k: os.environ.get(k)
-        for k in ('GOFISH_STORAGE_BACKEND', 'GOFISH_SECRET_KEY', 'GOFISH_SERVER_PEPPER')
+        for k in (
+            'GOFISH_STORAGE_BACKEND',
+            'GOFISH_SECRET_KEY',
+            'GOFISH_SERVER_PEPPER',
+            'K_SERVICE',
+        )
     }
     try:
+      # Misspelled backend fails closed.
+      os.environ['GOFISH_STORAGE_BACKEND'] = 'firestoree'
+      with self.assertRaises(ValueError):
+        create_room_storage('/tmp/unused')
+      with self.assertRaises(ValueError):
+        web_app._storage_backend_name()
+
+      # Cloud Run rejects file backend.
+      os.environ['K_SERVICE'] = 'gofish-test'
+      os.environ['GOFISH_STORAGE_BACKEND'] = 'file'
+      with self.assertRaises(RuntimeError):
+        create_room_storage('/tmp/unused')
+      with self.assertRaises(RuntimeError):
+        web_app._storage_backend_name()
+      os.environ.pop('K_SERVICE', None)
+
       os.environ['GOFISH_STORAGE_BACKEND'] = 'firestore'
       os.environ.pop('GOFISH_SECRET_KEY', None)
       os.environ.pop('GOFISH_SERVER_PEPPER', None)
@@ -1369,16 +1411,269 @@ class TestFamilyStoreAndElo(unittest.TestCase):
       with self.assertRaises(RuntimeError):
         web_app._init_server_pepper()
 
-      os.environ['GOFISH_SECRET_KEY'] = 'explicit-secret-key'
-      os.environ['GOFISH_SERVER_PEPPER'] = 'explicit-server-pepper'
-      self.assertEqual(web_app._init_secret_key(), b'explicit-secret-key')
-      self.assertEqual(web_app._init_server_pepper(), b'explicit-server-pepper')
+      # Short or low-entropy secrets rejected.
+      os.environ['GOFISH_SECRET_KEY'] = 'x'
+      os.environ['GOFISH_SERVER_PEPPER'] = 'a' * 64
+      with self.assertRaises(RuntimeError):
+        web_app._init_secret_key()
+      with self.assertRaises(RuntimeError):
+        web_app._init_server_pepper()
+
+      strong_key = '0123456789abcdef' * 4
+      strong_pep = 'fedcba9876543210' * 4
+      os.environ['GOFISH_SECRET_KEY'] = strong_key
+      os.environ['GOFISH_SERVER_PEPPER'] = strong_pep
+      self.assertEqual(web_app._init_secret_key(), strong_key.encode('utf-8'))
+      self.assertEqual(web_app._init_server_pepper(), strong_pep.encode('utf-8'))
     finally:
       for k, v in saved.items():
         if v is None:
           os.environ.pop(k, None)
         else:
           os.environ[k] = v
+
+  def test_wordlist_entropy_and_no_inline_scripts_or_handlers(self):
+    import json
+    import re
+
+    with open('static/wordlist.js', 'r', encoding='utf-8') as f:
+      wl_src = f.read()
+    words = json.loads(wl_src.split('window.GOFISH_WORDLIST = ', 1)[1].rstrip(';\n '))
+    self.assertEqual(len(words), 2048)
+    self.assertEqual(len(set(words)), 2048)
+    self.assertTrue(all(re.fullmatch(r'[a-z]{3,8}', w) for w in words))
+
+    with open('static/app.js', 'r', encoding='utf-8') as f:
+      app_js = f.read()
+    self.assertNotIn('sunny river lantern maple', app_js)
+    # Only crypto.getRandomValues may be used for phrase generation.
+    gen_section = app_js.split('function secureRandomInt', 1)[1].split('function openDeleteRoomModal', 1)[0]
+    self.assertNotIn('Math.random', gen_section)
+    self.assertIn('crypto.getRandomValues', gen_section)
+
+    for tpl in ('templates/index.html', 'templates/league.html'):
+      with open(tpl, 'r', encoding='utf-8') as f:
+        html = f.read()
+      self.assertNotIn('<script>', html)
+      self.assertEqual(
+          re.findall(r'\bon(?:click|change|input|keydown|keyup|submit|mouseenter|mouseleave)=', html, re.I),
+          [],
+      )
+
+  def test_single_read_unlock_conflict_merge_retry_and_non_mutating_trim(self):
+    import zlib
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    import app as web_app
+    from game.crypto_store import (
+        EncryptedFamilyStore,
+        FirestoreRoomStorage,
+        MAX_ROOM_PLAINTEXT_BYTES,
+        StorageConflictError,
+        derive_room_credentials,
+    )
+
+    class VersionedDoc:
+      def __init__(self, col, doc_id):
+        self._col = col
+        self._id = doc_id
+
+      def get(self):
+        self._col.get_calls += 1
+        data = self._col.docs.get(self._id)
+
+        class _Snap:
+          exists = data is not None
+
+          def to_dict(self_s):
+            return data
+
+        return _Snap()
+
+      def set(self, payload, expected_version=None):
+        if self._col.fail_next > 0:
+          self._col.fail_next -= 1
+          raise ConnectionError('transient failure')
+        cur = self._col.docs.get(self._id)
+        cur_ver = int(cur.get('version', 1)) if cur else 0
+        if expected_version is not None and cur_ver != expected_version:
+          raise StorageConflictError('stale version')
+        self._col.docs[self._id] = dict(payload)
+
+      def delete(self):
+        self._col.docs.pop(self._id, None)
+
+    class VersionedCollection:
+      def __init__(self):
+        self.docs = {}
+        self.get_calls = 0
+        self.fail_next = 0
+
+      def document(self, doc_id):
+        return VersionedDoc(self, doc_id)
+
+      def list_documents(self):
+        return list(self.docs.keys())
+
+    class VersionedClient:
+      def __init__(self):
+        self.cols = {}
+
+      def collection(self, name):
+        return self.cols.setdefault(name, VersionedCollection())
+
+    fake_client = VersionedClient()
+    storage = FirestoreRoomStorage(collection_name='occ_rooms', client=fake_client)
+    col = fake_client.collection('occ_rooms')
+    phrase = 'Two roads diverged in a yellow wood'
+    pepper = b'p' * 32
+
+    orig_rm = web_app.room_manager
+    try:
+      rm = web_app.RoomManager(data_dir='/tmp/unused', pepper=pepper, storage=storage)
+      web_app.room_manager = rm
+      res = rm.enter_room(phrase, confirm_create=True)
+      self.assertTrue(res['ok'])
+      room = res['room']
+      rid = room.room_id
+
+      # Cold unlock of existing room issues EXACTLY 1 read!
+      rm.rooms.clear()
+      col.get_calls = 0
+      res2 = rm.enter_room(phrase)
+      self.assertTrue(res2['ok'])
+      self.assertEqual(col.get_calls, 1)
+      store_a = res2['room'].family_store
+
+      # Simulate concurrent writer updating the same room.
+      _, enc_key = derive_room_credentials(phrase, pepper)
+      store_b = EncryptedFamilyStore(None, rid, enc_key, storage=storage)
+      store_b.ensure_player('BobFromOtherRev', 'human')
+
+      # Writer A saves Alice -> encounters StorageConflictError -> reloads, merges Bob, retries!
+      store_a.ensure_player('AliceLocal', 'human')
+      reloaded = EncryptedFamilyStore(None, rid, enc_key, storage=storage)
+      self.assertIn('AliceLocal', reloaded.data['players'])
+      self.assertIn('BobFromOtherRev', reloaded.data['players'])
+
+      # Transient failure retries and succeeds.
+      col.fail_next = 1
+      store_a.ensure_player('CharlieRetry', 'human')
+      self.assertFalse(store_a.dirty)
+      self.assertIn('CharlieRetry', store_a.data['players'])
+
+      # Trailing compressed data in GF2\x00 is rejected.
+      nonce = os.urandom(12)
+      valid_z = zlib.compress(b'{"players":{}}', level=6) + b'junk'
+      ct = AESGCM(enc_key).encrypt(nonce, valid_z, rid.encode('ascii'))
+      storage.write(rid, b'GF2\x00' + nonce + ct, expected_version=None)
+      with self.assertRaises(ValueError):
+        EncryptedFamilyStore(None, rid, enc_key, storage=storage)
+
+      # Non-mutating trim: failing to fit keeps self.data untouched.
+      store_a.data['players']['HugeBlob'] = {
+          'name': 'HugeBlob',
+          'blob': 'x' * (MAX_ROOM_PLAINTEXT_BYTES + 100),
+      }
+      store_a.data['recent_deal_analyses'] = [{'game_id': 'keep_me', 'turn_log': [1, 2, 3]}]
+      with self.assertRaises(ValueError):
+        store_a._build_bounded_payload(store_a.data)
+      self.assertEqual(len(store_a.data['recent_deal_analyses']), 1)
+      self.assertIn('turn_log', store_a.data['recent_deal_analyses'][0])
+    finally:
+      web_app.room_manager = orig_rm
+
+  def test_idle_only_eviction_bot_fallback_phone_quota_and_delete_room(self):
+    import time
+    import app as web_app
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+      orig_rm = web_app.room_manager
+      orig_max_ram = web_app.MAX_ACTIVE_ROOMS_RAM
+      try:
+        web_app.MAX_ACTIVE_ROOMS_RAM = 1
+        web_app.room_manager = web_app.RoomManager(data_dir=tmpdir)
+        rm = web_app.room_manager
+
+        p1 = 'Two roads diverged in a yellow wood'
+        p2 = 'Shall I compare thee to a summer day'
+        r1 = rm.enter_room(p1, confirm_create=True)['room']
+        # Active room must NOT be evicted -> 503.
+        blocked = rm.enter_room(p2, confirm_create=True)
+        self.assertFalse(blocked['ok'])
+        self.assertEqual(blocked['status'], 503)
+        self.assertIsNotNone(rm.get_room(r1.room_id))
+
+        # Once genuinely idle, r1 IS evicted and p2 succeeds.
+        r1.last_active_at -= web_app.ROOM_IDLE_TTL_S + 10.0
+        r2_res = rm.enter_room(p2, confirm_create=True)
+        self.assertTrue(r2_res['ok'])
+        self.assertIsNone(rm.get_room(r1.room_id))
+
+        # Broken bot raising exception / illegal action falls back cleanly without stalling.
+        class BrokenBot:
+          name = 'Broken Bot'
+          player_type = 'bot:broken'
+          last_thought = ''
+
+          def choose_draw(self, obs):
+            raise RuntimeError('boom')
+
+          def choose_discard(self, obs):
+            return (99, 'X')  # illegal card
+
+        r2 = r2_res['room']
+        with r2.lock:
+          r2.bot_speed_key = 'fast'
+          r2.engine.join_player('bot:99', 'Broken Bot', 'bot:broken')
+          r2.bot_policies['bot:99'] = BrokenBot()
+          r2.engine.join_player('bot:100', 'Random Opponent', 'bot:random')
+          r2.bot_policies['bot:100'] = web_app.create_bot('random')
+          self.assertTrue(r2.engine.start_match(seed=5))
+        web_app.schedule_bot_turn_if_needed(r2)
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and r2.engine.step_count < 2:
+          time.sleep(0.05)
+        self.assertGreaterEqual(r2.engine.step_count, 2)
+
+        # Phone a Friend quota NOT consumed when semaphore is saturated.
+        web_app.MAX_ACTIVE_ROOMS_RAM = 10
+        c = web_app.app.test_client()
+        p3 = 'I wandered lonely as a golden cloud'
+        c.post('/api/enter_room', json={'phrase': p3, 'confirm_create': True})
+        c.post('/join', json={'name': 'Alice'})
+        c.post('/add_bot', json={'bot_key': 'random'})
+        c.post('/start')
+        # Acquire both semaphore slots temporarily.
+        self.assertTrue(web_app.BOT_INFERENCE_SEMAPHORE.acquire(timeout=0.5))
+        self.assertTrue(web_app.BOT_INFERENCE_SEMAPHORE.acquire(timeout=0.5))
+        try:
+          sat = c.post('/api/phone_a_friend', json={'bot_key': 'heuristic'})
+          self.assertEqual(sat.status_code, 429)
+        finally:
+          web_app.BOT_INFERENCE_SEMAPHORE.release()
+          web_app.BOT_INFERENCE_SEMAPHORE.release()
+        # Next call on the EXACT same step still succeeds!
+        self.assertEqual(
+            c.post('/api/phone_a_friend', json={'bot_key': 'heuristic'}).status_code,
+            200,
+        )
+
+        # Non-string enum inputs -> 400 (never 500).
+        self.assertEqual(c.post('/add_bot', json={'bot_key': []}).status_code, 400)
+        self.assertEqual(c.post('/bot_speed', json={'speed': {}}).status_code, 400)
+
+        # Persistent room delete requires matching phrase + confirm: true.
+        self.assertEqual(
+            c.post('/api/delete_room', json={'phrase': p2, 'confirm': True}).status_code,
+            403,
+        )
+        del_ok = c.post('/api/delete_room', json={'phrase': p3, 'confirm': True})
+        self.assertEqual(del_ok.status_code, 200)
+        self.assertTrue(del_ok.get_json()['deleted'])
+        self.assertEqual(c.get('/state').status_code, 401)
+      finally:
+        web_app.MAX_ACTIVE_ROOMS_RAM = orig_max_ram
+        web_app.room_manager = orig_rm
 
   def test_bot_model_caching_and_masked_human_ids(self):
     from bots import HAS_TORCH, clear_bot_cache, create_bot

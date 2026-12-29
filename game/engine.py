@@ -74,6 +74,7 @@ class GameEngine:
     self.winning_hand = []
     self.winning_sets = []
     self.saved = False
+    self.last_persistence_error = None
     self.last_elo_deltas = {}
     self.public_history = []
     self.trajectory = []
@@ -210,6 +211,7 @@ class GameEngine:
     self.winning_hand = []
     self.winning_sets = []
     self.saved = False
+    self.last_persistence_error = None
     self.last_elo_deltas = {}
     self.public_history = []
     self.trajectory = []
@@ -493,9 +495,14 @@ class GameEngine:
           self.trajectory, winner_idx=winner_idx, winner_type=winner_type
       )
     if self.family_store is not None:
-      self.last_elo_deltas = self.family_store.record_match(
-          self.game_id, self.players, winner_idx
-      )
+      try:
+        self.last_elo_deltas = self.family_store.record_match(
+            self.game_id, self.players, winner_idx
+        )
+      except Exception as exc:  # pylint: disable=broad-except
+        self.last_persistence_error = str(exc)
+        return
+    self.last_persistence_error = None
     self.saved = True
 
   def clone(self):

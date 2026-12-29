@@ -8,6 +8,7 @@ Each family room is identified by a 20+ character secret phrase:
   at rest with AES-256-GCM. Never written to disk.
 """
 
+import copy
 import hashlib
 import hmac
 import json
@@ -32,6 +33,20 @@ _NONCE_LEN = 12
 _COUNT_CACHE_TTL_S = 30.0
 MAX_ROOM_PLAINTEXT_BYTES = 256 * 1024
 MAX_ROOM_BLOB_BYTES = 128 * 1024
+SUPPORTED_STORAGE_BACKENDS = ('file', 'firestore')
+_UNSET = object()
+_TRANSIENT_ERROR_NAMES = (
+    'ServiceUnavailable',
+    'DeadlineExceeded',
+    'InternalServerError',
+    'Aborted',
+    'TooManyRequests',
+)
+_SAVE_RETRY_BACKOFFS_S = (0.05, 0.15)
+
+
+class StorageConflictError(RuntimeError):
+  """Raised when an optimistic-concurrency write detects a stale version."""
 
 
 def normalize_passphrase(phrase):
@@ -127,16 +142,34 @@ class FileRoomStorage:
   def exists(self, room_id):
     return os.path.exists(self.path_for(room_id))
 
-  def read(self, room_id):
+  def read_with_version(self, room_id):
     path = self.path_for(room_id)
     if not os.path.exists(path):
-      return None
+      return None, 0
     with open(path, 'rb') as f:
-      return f.read()
+      raw = f.read()
+    try:
+      ver = os.stat(path).st_mtime_ns
+    except OSError:
+      ver = 1
+    return raw, ver
 
-  def write(self, room_id, payload):
+  def read(self, room_id):
+    raw, _ = self.read_with_version(room_id)
+    return raw
+
+  def write(self, room_id, payload, expected_version=None):
     os.makedirs(self.families_dir, exist_ok=True)
     target_path = self.path_for(room_id)
+    if expected_version is not None:
+      current_ver = 0
+      if os.path.exists(target_path):
+        try:
+          current_ver = os.stat(target_path).st_mtime_ns
+        except OSError:
+          current_ver = 0
+      if current_ver != expected_version:
+        raise StorageConflictError('Room file modified concurrently')
     tmp_path = None
     try:
       with tempfile.NamedTemporaryFile(
@@ -161,6 +194,14 @@ class FileRoomStorage:
           os.remove(tmp_path)
         except OSError:
           pass
+    try:
+      return os.stat(target_path).st_mtime_ns
+    except OSError:
+      return 1
+
+  def ping(self):
+    os.makedirs(self.families_dir, exist_ok=True)
+    return True
 
   def delete(self, room_id):
     path = self.path_for(room_id)
@@ -182,7 +223,7 @@ class FileRoomStorage:
 
 
 class FirestoreRoomStorage:
-  """Cloud Firestore blob backend storing opaque zero-knowledge `GF1\\x00` blobs."""
+  """Cloud Firestore blob backend storing opaque encrypted `GF2\\x00` blobs."""
 
   def __init__(self, collection_name='gofish_families', client=None):
     self.collection_name = collection_name
@@ -190,6 +231,8 @@ class FirestoreRoomStorage:
     self._count_lock = threading.Lock()
     self._cached_count = None
     self._cached_count_at = 0.0
+    self._ut_lock = threading.Lock()
+    self._last_update_times = {}
 
   def _collection(self):
     if self._client is None:
@@ -202,28 +245,100 @@ class FirestoreRoomStorage:
     snap = self._collection().document(room_id).get()
     return bool(snap.exists)
 
-  def read(self, room_id):
+  def read_with_version(self, room_id):
     snap = self._collection().document(room_id).get()
     if not snap.exists:
-      return None
+      with self._ut_lock:
+        self._last_update_times.pop(room_id, None)
+      return None, 0
+    update_time = getattr(snap, 'update_time', None)
+    if update_time is not None:
+      with self._ut_lock:
+        self._last_update_times[room_id] = update_time
     data = snap.to_dict() or {}
     blob = data.get('blob')
-    return bytes(blob) if blob is not None else None
+    raw = bytes(blob) if blob is not None else None
+    try:
+      ver = int(data.get('version', 1))
+    except (TypeError, ValueError):
+      ver = 1
+    return raw, ver
 
-  def write(self, room_id, payload):
-    self._collection().document(room_id).set({
+  def read(self, room_id):
+    raw, _ = self.read_with_version(room_id)
+    return raw
+
+  def write(self, room_id, payload, expected_version=None):
+    next_version = (
+        int(expected_version) + 1 if expected_version is not None else 1
+    )
+    doc = {
         'blob': bytes(payload),
+        'version': next_version,
         'updated_at': time.time(),
-    })
+    }
+    doc_ref = self._collection().document(room_id)
+    write_result = None
+    if expected_version is None:
+      write_result = doc_ref.set(doc)
+    elif expected_version == 0 and hasattr(doc_ref, 'create'):
+      try:
+        write_result = doc_ref.create(doc)
+      except StorageConflictError:
+        raise
+      except Exception as exc:
+        if type(exc).__name__ == 'AlreadyExists':
+          raise StorageConflictError(
+              'Room document already exists'
+          ) from exc
+        raise
+    else:
+      with self._ut_lock:
+        last_ut = self._last_update_times.get(room_id)
+      used_precondition = False
+      if last_ut is not None:
+        try:
+          from google.cloud import firestore  # pylint: disable=import-outside-toplevel
+
+          write_opt = firestore.WriteOption(last_update_time=last_ut)
+          write_result = doc_ref.set(doc, option=write_opt)
+          used_precondition = True
+        except ImportError:
+          pass
+        except StorageConflictError:
+          raise
+        except Exception as exc:
+          if type(exc).__name__ == 'FailedPrecondition':
+            raise StorageConflictError(
+                'Room document modified concurrently'
+            ) from exc
+          raise
+      if not used_precondition:
+        try:
+          write_result = doc_ref.set(doc, expected_version=expected_version)
+        except TypeError:
+          write_result = doc_ref.set(doc)
+
+    new_ut = getattr(write_result, 'update_time', None)
+    if new_ut is not None:
+      with self._ut_lock:
+        self._last_update_times[room_id] = new_ut
     with self._count_lock:
       self._cached_count = None
       self._cached_count_at = 0.0
+    return next_version
 
   def delete(self, room_id):
     self._collection().document(room_id).delete()
+    with self._ut_lock:
+      self._last_update_times.pop(room_id, None)
     with self._count_lock:
       self._cached_count = None
       self._cached_count_at = 0.0
+
+  def ping(self):
+    self._collection().document('__healthcheck__').get()
+    return True
 
   def count(self):
     now = time.monotonic()
@@ -247,11 +362,28 @@ class FirestoreRoomStorage:
 
 def create_room_storage(families_dir, backend=None):
   """Creates the configured room storage backend ('file' or 'firestore')."""
-  chosen = (backend or os.environ.get('GOFISH_STORAGE_BACKEND', 'file')).strip().lower()
+  raw_backend = (
+      backend if backend is not None else os.environ.get('GOFISH_STORAGE_BACKEND', 'file')
+  )
+  chosen = str(raw_backend).strip().lower()
+  if chosen not in SUPPORTED_STORAGE_BACKENDS:
+    raise ValueError(
+        f'Unsupported storage backend {chosen!r}; expected one of {SUPPORTED_STORAGE_BACKENDS}'
+    )
+  if os.environ.get('K_SERVICE') and chosen != 'firestore':
+    raise RuntimeError(
+        'Cloud Run requires GOFISH_STORAGE_BACKEND=firestore'
+    )
   if chosen == 'firestore':
     collection_name = os.environ.get('GOFISH_FIRESTORE_COLLECTION', 'gofish_families').strip()
     return FirestoreRoomStorage(collection_name=collection_name or 'gofish_families')
   return FileRoomStorage(families_dir)
+
+
+def _is_transient_storage_error(exc):
+  if isinstance(exc, (OSError, TimeoutError, ConnectionError)):
+    return True
+  return type(exc).__name__ in _TRANSIENT_ERROR_NAMES
 
 
 class EncryptedFamilyStore(FamilyStore):
@@ -267,6 +399,8 @@ class EncryptedFamilyStore(FamilyStore):
       storage=None,
       ephemeral=False,
       max_players=None,
+      initial_blob=_UNSET,
+      initial_version=None,
   ):
     if not isinstance(enc_key, (bytes, bytearray)) or len(enc_key) != 32:
       raise ValueError('enc_key must be 32 bytes for AES-256-GCM')
@@ -275,6 +409,10 @@ class EncryptedFamilyStore(FamilyStore):
     self._enc_key = bytearray(enc_key)
     self.storage = storage if storage is not None else FileRoomStorage(data_dir)
     self.ephemeral = bool(ephemeral)
+    self._initial_blob = initial_blob
+    self._version = int(initial_version) if initial_version is not None else 0
+    self.dirty = False
+    self.last_save_error = None
     path = room_file_path(data_dir, room_id) if data_dir else None
     super().__init__(
         path=path,
@@ -283,12 +421,7 @@ class EncryptedFamilyStore(FamilyStore):
         max_players=max_players,
     )
 
-  def _load(self):
-    if self.ephemeral:
-      return self._empty_data()
-    raw = self.storage.read(self.room_id)
-    if raw is None:
-      return self._empty_data()
+  def _decrypt_blob(self, raw):
     if self._enc_key is None:
       raise RuntimeError('Encryption key has been wiped')
     if len(raw) <= len(_FILE_MAGIC) + _NONCE_LEN or raw[:4] not in (
@@ -307,14 +440,15 @@ class EncryptedFamilyStore(FamilyStore):
     if magic == _FILE_MAGIC_V2:
       decomp = zlib.decompressobj()
       try:
-        plaintext = decomp.decompress(decrypted, MAX_ROOM_PLAINTEXT_BYTES + 1)
-        if len(plaintext) > MAX_ROOM_PLAINTEXT_BYTES or decomp.unconsumed_tail:
+        chunk = decomp.decompress(decrypted, MAX_ROOM_PLAINTEXT_BYTES + 1)
+        if len(chunk) > MAX_ROOM_PLAINTEXT_BYTES or decomp.unconsumed_tail:
           raise ValueError('Encrypted family payload exceeds maximum size')
-        plaintext += decomp.flush(
-            MAX_ROOM_PLAINTEXT_BYTES + 1 - len(plaintext)
-        )
-        if len(plaintext) > MAX_ROOM_PLAINTEXT_BYTES:
+        if not decomp.eof or decomp.unused_data:
+          raise ValueError('Corrupted or trailing compressed family payload')
+        tail = decomp.flush()
+        if len(chunk) + len(tail) > MAX_ROOM_PLAINTEXT_BYTES:
           raise ValueError('Encrypted family payload exceeds maximum size')
+        plaintext = chunk + tail
       except zlib.error as exc:
         raise ValueError('Corrupted compressed family payload') from exc
     else:
@@ -332,12 +466,31 @@ class EncryptedFamilyStore(FamilyStore):
     loaded.setdefault('recent_deal_analyses', [])
     return loaded
 
-  def _build_bounded_payload(self):
-    aad = self.room_id.encode('ascii')
+  def _load(self):
+    if self.ephemeral:
+      self._version = 0
+      return self._empty_data()
+    if self._initial_blob is not _UNSET:
+      raw = self._initial_blob
+      self._initial_blob = _UNSET
+    else:
+      if hasattr(self.storage, 'read_with_version'):
+        raw, ver = self.storage.read_with_version(self.room_id)
+        self._version = int(ver or 0)
+      else:
+        raw = self.storage.read(self.room_id)
+        self._version = 1 if raw is not None else 0
+    if raw is None:
+      return self._empty_data()
+    return self._decrypt_blob(raw)
 
-    def _encode_and_pack():
+  def _build_bounded_payload(self, source_data):
+    aad = self.room_id.encode('ascii')
+    candidate = copy.deepcopy(source_data)
+
+    def _encode_and_pack(data_obj):
       plaintext = json.dumps(
-          self.data, separators=(',', ':'), sort_keys=True
+          data_obj, separators=(',', ':'), sort_keys=True
       ).encode('utf-8')
       if len(plaintext) > MAX_ROOM_PLAINTEXT_BYTES:
         return None
@@ -347,42 +500,142 @@ class EncryptedFamilyStore(FamilyStore):
       payload = _FILE_MAGIC_V2 + nonce + ciphertext
       return payload if len(payload) <= MAX_ROOM_BLOB_BYTES else None
 
-    payload = _encode_and_pack()
+    payload = _encode_and_pack(candidate)
     if payload is not None:
-      return payload
+      return payload, candidate
 
-    analyses = self.data.get('recent_deal_analyses')
+    analyses = candidate.get('recent_deal_analyses')
     if isinstance(analyses, list):
       # Strip per-turn logs from oldest to newest first.
       for entry in reversed(analyses):
         if isinstance(entry, dict) and 'turn_log' in entry:
           del entry['turn_log']
-          payload = _encode_and_pack()
+          payload = _encode_and_pack(candidate)
           if payload is not None:
-            return payload
+            return payload, candidate
       # Next drop oldest deal analysis reports.
       while analyses:
         analyses.pop()
-        payload = _encode_and_pack()
+        payload = _encode_and_pack(candidate)
         if payload is not None:
-          return payload
+          return payload, candidate
 
-    results = self.data.get('recent_results')
+    results = candidate.get('recent_results')
     if isinstance(results, list) and len(results) > 20:
-      self.data['recent_results'] = results[-20:]
-      payload = _encode_and_pack()
+      candidate['recent_results'] = results[-20:]
+      payload = _encode_and_pack(candidate)
       if payload is not None:
-        return payload
+        return payload, candidate
 
     raise ValueError('Family room state exceeds maximum allowed size')
+
+  def _merge_remote_data(self, remote_data):
+    if not isinstance(remote_data, dict):
+      return
+    merged_players = copy.deepcopy(remote_data.get('players', {}))
+    for name, local_prof in self.data.get('players', {}).items():
+      if name not in merged_players:
+        merged_players[name] = copy.deepcopy(local_prof)
+      else:
+        rem = merged_players[name]
+        local_rank = (
+            int(local_prof.get('games', 0)),
+            int(local_prof.get('analyzed_games', 0)),
+        )
+        rem_rank = (
+            int(rem.get('games', 0)),
+            int(rem.get('analyzed_games', 0)),
+        )
+        if local_rank >= rem_rank:
+          merged_players[name] = copy.deepcopy(local_prof)
+    self.data['players'] = merged_players
+
+    seen_res = set()
+    merged_results = []
+    for item in list(remote_data.get('recent_results', [])) + list(
+        self.data.get('recent_results', [])
+    ):
+      gid = item.get('game_id') if isinstance(item, dict) else None
+      if gid and gid in seen_res:
+        continue
+      if gid:
+        seen_res.add(gid)
+      merged_results.append(item)
+    self.data['recent_results'] = merged_results[-50:]
+
+    merged_analyzed = dict(remote_data.get('analyzed_games', {}))
+    merged_analyzed.update(self.data.get('analyzed_games', {}))
+    while len(merged_analyzed) > 100:
+      del merged_analyzed[next(iter(merged_analyzed))]
+    self.data['analyzed_games'] = merged_analyzed
+
+    seen_rep = set()
+    merged_reports = []
+    for rep in list(self.data.get('recent_deal_analyses', [])) + list(
+        remote_data.get('recent_deal_analyses', [])
+    ):
+      gid = rep.get('game_id') if isinstance(rep, dict) else None
+      if gid and gid in seen_rep:
+        continue
+      if gid:
+        seen_rep.add(gid)
+      merged_reports.append(rep)
+    self.data['recent_deal_analyses'] = merged_reports[:5]
 
   def _save(self):
     if self.ephemeral:
       return
     if self._enc_key is None:
       raise RuntimeError('Encryption key has been wiped')
-    payload = self._build_bounded_payload()
-    self.storage.write(self.room_id, payload)
+
+    conflict_retries = 0
+    transient_attempt = 0
+    while True:
+      payload, committed_data = self._build_bounded_payload(self.data)
+      try:
+        try:
+          new_ver = self.storage.write(
+              self.room_id, payload, expected_version=self._version
+          )
+        except TypeError:
+          new_ver = self.storage.write(self.room_id, payload)
+        self.data = committed_data
+        self._version = int(new_ver) if new_ver is not None else self._version + 1
+        self.dirty = False
+        self.last_save_error = None
+        return
+      except StorageConflictError as exc:
+        conflict_retries += 1
+        if conflict_retries > 2:
+          self.dirty = True
+          self.last_save_error = str(exc)
+          raise
+        if hasattr(self.storage, 'read_with_version'):
+          remote_blob, remote_ver = self.storage.read_with_version(self.room_id)
+        else:
+          remote_blob = self.storage.read(self.room_id)
+          remote_ver = self._version + 1
+        if remote_blob is not None:
+          remote_data = self._decrypt_blob(remote_blob)
+          self._merge_remote_data(remote_data)
+        self._version = int(remote_ver or 0)
+      except Exception as exc:
+        if _is_transient_storage_error(exc) and transient_attempt < len(
+            _SAVE_RETRY_BACKOFFS_S
+        ):
+          time.sleep(_SAVE_RETRY_BACKOFFS_S[transient_attempt])
+          transient_attempt += 1
+          continue
+        self.dirty = True
+        self.last_save_error = str(exc)
+        raise
+
+  def flush_if_dirty(self):
+    """Attempts to persist unsaved in-memory mutations if dirty."""
+    if self.dirty and not self.ephemeral and self._enc_key is not None:
+      self._save()
+      return True
+    return False
 
   def make_persistent(self):
     """Promotes an ephemeral RAM-only room into persistent encrypted storage."""
