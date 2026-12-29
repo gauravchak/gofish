@@ -231,17 +231,25 @@ class FamilyStore:
     )
     return entries
 
-  def record_match(self, game_id, match_players, winner_idx):
+  def record_match(self, game_id, match_players, winner_idx, save=True):
     """Updates W/L/D counts and Elo ratings after a completed match.
+
+    Idempotent per game_id when present in recent_results.
 
     Args:
       game_id: Short unique match ID.
       match_players: List of dicts {'name': str, 'type': str} in seat order.
       winner_idx: Winning seat index (0..N-1), or None for a Draw.
+      save: Persist immediately when True.
 
     Returns:
       Dict mapping player name -> rounded Elo delta (e.g., {'Alice': 16.0}).
     """
+    if game_id:
+      for existing in self.data.get('recent_results', []):
+        if isinstance(existing, dict) and existing.get('game_id') == game_id:
+          return dict(existing.get('elo_deltas', {}))
+
     n = len(match_players)
     if n < 2:
       return {}
@@ -303,7 +311,8 @@ class FamilyStore:
         }]
     )[-50:]
 
-    self._save()
+    if save:
+      self._save()
     return elo_deltas
 
   def record_deal_analysis(
@@ -407,7 +416,7 @@ class FamilyStore:
       self._save()
     return skill_deltas
 
-  def record_deal_report(self, report, max_items=5):
+  def record_deal_report(self, report, max_items=5, save=True):
     """Stores up to `max_items` most recent Skill-vs-Luck deal reports."""
     if not isinstance(report, dict) or not report.get('game_id'):
       return
@@ -416,7 +425,8 @@ class FamilyStore:
     history = [r for r in history if r.get('game_id') != gid]
     history.insert(0, report)
     self.data['recent_deal_analyses'] = history[:max_items]
-    self._save()
+    if save:
+      self._save()
 
   def list_recent_deal_analyses(self, limit=5):
     """Returns up to `limit` most recent Skill-vs-Luck deal reports."""

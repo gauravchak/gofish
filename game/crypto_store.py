@@ -49,6 +49,10 @@ class StorageConflictError(RuntimeError):
   """Raised when an optimistic-concurrency write detects a stale version."""
 
 
+class RoomDeletedError(RuntimeError):
+  """Raised when a stale writer detects its room was deleted remotely."""
+
+
 def normalize_passphrase(phrase):
   """Trims outer whitespace and collapses internal whitespace runs."""
   if not isinstance(phrase, str):
@@ -411,6 +415,8 @@ class EncryptedFamilyStore(FamilyStore):
     self.ephemeral = bool(ephemeral)
     self._initial_blob = initial_blob
     self._version = int(initial_version) if initial_version is not None else 0
+    self._pending_ops = []
+    self.deleted_remotely = False
     self.dirty = False
     self.last_save_error = None
     path = room_file_path(data_dir, room_id) if data_dir else None
@@ -582,11 +588,132 @@ class EncryptedFamilyStore(FamilyStore):
       merged_reports.append(rep)
     self.data['recent_deal_analyses'] = merged_reports[:5]
 
+  def ensure_player(self, name, player_type='human', initial_elo=None, save=True):
+    canonical = self.resolve_name(name)
+    was_present = bool(canonical and canonical in self.data.get('players', {}))
+    result = super().ensure_player(
+        name, player_type=player_type, initial_elo=initial_elo, save=False
+    )
+    if result and not was_present:
+      self._pending_ops.append(
+          ('ensure_player', result, player_type, initial_elo)
+      )
+      if save:
+        self._save()
+    return result
+
+  def record_match(self, game_id, match_players, winner_idx, save=True):
+    already = bool(
+        game_id
+        and any(
+            isinstance(r, dict) and r.get('game_id') == game_id
+            for r in self.data.get('recent_results', [])
+        )
+    )
+    if not already and len(match_players) >= 2:
+      self._pending_ops.append((
+          'record_match',
+          game_id,
+          copy.deepcopy(match_players),
+          winner_idx,
+      ))
+    deltas = super().record_match(
+        game_id, match_players, winner_idx, save=False
+    )
+    if not already and len(match_players) >= 2 and save:
+      self._save()
+    return deltas
+
+  def record_deal_analysis(
+      self,
+      game_id,
+      match_players,
+      winner_idx,
+      expected_win_probs,
+      play_qualities=None,
+      save=True,
+  ):
+    already = bool(
+        game_id and game_id in self.data.get('analyzed_games', {})
+    )
+    if (
+        not already
+        and len(match_players) >= 2
+        and len(expected_win_probs) == len(match_players)
+    ):
+      self._pending_ops.append((
+          'record_deal_analysis',
+          game_id,
+          copy.deepcopy(match_players),
+          winner_idx,
+          list(expected_win_probs),
+          copy.deepcopy(play_qualities),
+      ))
+    deltas = super().record_deal_analysis(
+        game_id,
+        match_players,
+        winner_idx,
+        expected_win_probs,
+        play_qualities=play_qualities,
+        save=False,
+    )
+    if (
+        not already
+        and len(match_players) >= 2
+        and len(expected_win_probs) == len(match_players)
+        and save
+    ):
+      self._save()
+    return deltas
+
+  def record_deal_report(self, report, max_items=5, save=True):
+    if isinstance(report, dict) and report.get('game_id'):
+      self._pending_ops.append(
+          ('record_deal_report', copy.deepcopy(report), max_items)
+      )
+    super().record_deal_report(report, max_items=max_items, save=False)
+    if isinstance(report, dict) and report.get('game_id') and save:
+      self._save()
+
+  def _replay_pending_ops_on(self, base_data):
+    """Replays queued logical operations idempotently onto remote state."""
+    self.data = copy.deepcopy(base_data)
+    for op in self._pending_ops:
+      kind = op[0]
+      if kind == 'ensure_player':
+        _, name, player_type, initial_elo = op
+        try:
+          super().ensure_player(
+              name, player_type=player_type, initial_elo=initial_elo, save=False
+          )
+        except ValueError:
+          pass
+      elif kind == 'record_match':
+        _, game_id, match_players, winner_idx = op
+        super().record_match(game_id, match_players, winner_idx, save=False)
+      elif kind == 'record_deal_analysis':
+        _, game_id, match_players, winner_idx, probs, quals = op
+        super().record_deal_analysis(
+            game_id,
+            match_players,
+            winner_idx,
+            probs,
+            play_qualities=quals,
+            save=False,
+        )
+      elif kind == 'record_deal_report':
+        _, report, max_items = op
+        super().record_deal_report(report, max_items=max_items, save=False)
+
   def _save(self):
     if self.ephemeral:
       return
     if self._enc_key is None:
       raise RuntimeError('Encryption key has been wiped')
+    if self.deleted_remotely:
+      raise RoomDeletedError(
+          'Family room was deleted remotely; refusing to recreate.'
+      )
 
     conflict_retries = 0
     transient_attempt = 0
@@ -601,6 +728,7 @@ class EncryptedFamilyStore(FamilyStore):
           new_ver = self.storage.write(self.room_id, payload)
         self.data = committed_data
         self._version = int(new_ver) if new_ver is not None else self._version + 1
+        self._pending_ops.clear()
         self.dirty = False
         self.last_save_error = None
         return
@@ -615,8 +743,21 @@ class EncryptedFamilyStore(FamilyStore):
         else:
           remote_blob = self.storage.read(self.room_id)
           remote_ver = self._version + 1
-        if remote_blob is not None:
-          remote_data = self._decrypt_blob(remote_blob)
+        if remote_blob is None:
+          if self._version > 0:
+            self.deleted_remotely = True
+            self.dirty = False
+            self._pending_ops.clear()
+            self.last_save_error = 'Family room was deleted'
+            raise RoomDeletedError(
+                'Family room was deleted remotely; refusing to recreate.'
+            ) from exc
+          self._version = 0
+          continue
+        remote_data = self._decrypt_blob(remote_blob)
+        if self._pending_ops:
+          self._replay_pending_ops_on(remote_data)
+        else:
           self._merge_remote_data(remote_data)
         self._version = int(remote_ver or 0)
       except Exception as exc:

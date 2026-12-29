@@ -17,7 +17,8 @@ This document summarizes the production architecture, required secrets, anti-abu
   - Cold unlocks perform **1** Firestore read (`read_with_version`); post-game deal analysis combines Elo + report into **1** write; `write()`/`delete()` perform **0** extra pre-reads.
   - Hard size bounds: `MAX_ROOM_PLAINTEXT_BYTES = 256 KB`, `MAX_ROOM_BLOB_BYTES = 128 KB`. Trimming works on a **copy** before saving (`turn_log` oldest-to-newest → oldest deal analyses → `recent_results` to 20) and commits only after write success.
   - `GF2\x00` decryption authenticates AES-GCM **first**, then enforces bounded `zlib` decompression plus `decomp.eof` and `not decomp.unused_data`. Legacy `GF1\x00` blobs remain read-compatible.
-  - Optimistic concurrency: writes check `expected_version` / `last_update_time`, reload + merge on `StorageConflictError`, and retry transient storage errors with exponential backoff (preserving `dirty=True` on failure without marking a match durably saved).
+  - Optimistic concurrency: writes check `expected_version` / `last_update_time`, reload + **replay queued idempotent operations** (`ensure_player`, `record_match`, `record_deal_analysis`, `record_deal_report`) on `StorageConflictError` so concurrent updates to the same player profile never lose wins/losses/Elo, retry transient errors with backoff (preserving `dirty=True`), and refuse to recreate a remotely deleted room (`RoomDeletedError`).
+  - Lock-free storage I/O & dirty-safe eviction: `RoomManager.enter_room()` uses per-room loading events so Firestore RPCs never hold `registry_lock`. `evict_idle_rooms()` flushes dirty persistent rooms before wiping keys, retaining any room whose flush fails.
   - Onboarding tour rooms run **purely in RAM** (`ephemeral=True`) unless explicitly kept via `POST /api/keep_onboarding_room`.
   - Persistent rooms can be permanently deleted by re-entering their exact secret phrase via `POST /api/delete_room` (UI: `🗑 Delete` button in the family room bar).
 - **66-bit generated passphrases:**
@@ -32,7 +33,7 @@ This document summarizes the production architecture, required secrets, anti-abu
 ## Required Environment Variables & Secrets
 
 - Unknown `GOFISH_STORAGE_BACKEND` values fail fast (`ValueError`). On Cloud Run (`K_SERVICE` set), only `firestore` is permitted.
-- In Firestore mode, `GOFISH_SECRET_KEY` and `GOFISH_SERVER_PEPPER` **must** be present, `>= 32` bytes, and pass a distinct-byte entropy check (`RuntimeError` at startup otherwise).
+- In Firestore mode, `GOFISH_SECRET_KEY` and `GOFISH_SERVER_PEPPER` **must** be present, `>= 32` bytes, and pass a basic distinct-byte sanity check (`RuntimeError` at startup otherwise; always generate with `openssl rand -hex 32`).
 
 | Variable | Required | Description |
 | --- | --- | --- |
@@ -43,7 +44,7 @@ This document summarizes the production architecture, required secrets, anti-abu
 | `GOFISH_FIRESTORE_COLLECTION` | No | Firestore collection name (default: `gofish_families`). |
 | `GOFISH_MAX_ACTIVE_ROOMS` | No | `25` in `Dockerfile` (idle-only eviction; returns `503` if all rooms are active). |
 | `GOFISH_MAX_BOT_WORKERS` | No | `1` in `Dockerfile` (coordinates with `BOT_INFERENCE_SEMAPHORE(2)`). |
-| `GOFISH_GLOBAL_CREATE_ROOM_LIMIT` | No | Global persistent-room creations/hr across all IPs (default: `20`). |
+| `GOFISH_GLOBAL_CREATE_ROOM_LIMIT` | No | Per-instance cross-IP persistent-room creations/hr (default: `20`; resets on scale-to-zero/restart — `GOFISH_CREATE_ROOM_CODE` is the durable gate). |
 
 ## Anti-Abuse & Security Controls
 

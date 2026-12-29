@@ -25,6 +25,7 @@ from game.analyzer import analyze_completed_deal, estimate_opening_win_probs
 from game.crypto_store import (
     EncryptedFamilyStore,
     FirestoreRoomStorage,
+    RoomDeletedError,
     SUPPORTED_STORAGE_BACKENDS,
     create_room_storage,
     derive_room_credentials,
@@ -465,6 +466,7 @@ class RoomManager:
         else create_room_storage(self.families_dir, backend=storage_backend)
     )
     self.rooms = {}
+    self._loading_events = {}
     self.registry_lock = threading.Lock()
     self.analyze_executor = ThreadPoolExecutor(max_workers=2)
     self.analysis_pending_count = 0
@@ -501,33 +503,56 @@ class RoomManager:
     """Limits /api/enter_room attempts per IP to protect scrypt from CPU DoS."""
     return self.enter_limiter.allow(remote_addr)
 
-  def _evict_oldest_idle_locked(self):
-    """Evicts the least-recently-used genuinely idle room. Caller holds registry_lock."""
+  def _evict_one_idle_room(self):
+    """Evicts the least-recently-used genuinely idle room without holding registry_lock for I/O."""
     now = time.monotonic()
-    oldest_rid = None
-    oldest_at = float('inf')
-    for rid, room in self.rooms.items():
-      if room.bot_worker_running or room.deal_analysis_in_flight_game_id:
-        continue
-      ttl = ONBOARDING_IDLE_TTL_S if room.is_onboarding else ROOM_IDLE_TTL_S
-      if (now - room.last_active_at) < ttl:
-        continue
-      if room.last_active_at < oldest_at:
-        oldest_at = room.last_active_at
-        oldest_rid = rid
-    if oldest_rid is None:
+    with self.registry_lock:
+      oldest_rid = None
+      oldest_room = None
+      oldest_at = float('inf')
+      for rid, room in self.rooms.items():
+        if room.bot_worker_running or room.deal_analysis_in_flight_game_id:
+          continue
+        ttl = ONBOARDING_IDLE_TTL_S if room.is_onboarding else ROOM_IDLE_TTL_S
+        if (now - room.last_active_at) < ttl:
+          continue
+        if room.last_active_at < oldest_at:
+          oldest_at = room.last_active_at
+          oldest_rid = rid
+          oldest_room = room
+    if oldest_rid is None or oldest_room is None:
       return None
-    room = self.rooms[oldest_rid]
-    if not room.is_onboarding and getattr(room.family_store, 'dirty', False):
-      try:
-        room.family_store.flush_if_dirty()
-      except Exception:  # pylint: disable=broad-except
+
+    if not oldest_room.is_onboarding:
+      with oldest_room.lock:
+        if getattr(oldest_room.family_store, 'dirty', False):
+          try:
+            oldest_room.family_store.flush_if_dirty()
+          except RoomDeletedError:
+            pass
+          except Exception:  # pylint: disable=broad-except
+            return None
+
+    with self.registry_lock:
+      current = self.rooms.get(oldest_rid)
+      if current is not oldest_room:
         return None
-    del self.rooms[oldest_rid]
-    with room.lock:
-      room.deleted = True
-      room.family_store.wipe_key()
-    return (oldest_rid, room.is_onboarding)
+      ttl = ONBOARDING_IDLE_TTL_S if current.is_onboarding else ROOM_IDLE_TTL_S
+      with current.lock:
+        if (
+            current.bot_worker_running
+            or current.deal_analysis_in_flight_game_id
+            or (time.monotonic() - current.last_active_at) < ttl
+            or (
+                not current.is_onboarding
+                and getattr(current.family_store, 'dirty', False)
+            )
+        ):
+          return None
+        del self.rooms[oldest_rid]
+        current.deleted = True
+        current.family_store.wipe_key()
+        return (oldest_rid, current.is_onboarding)
 
   def enter_room(
       self,
@@ -553,13 +578,32 @@ class RoomManager:
     finally:
       SCRYPT_SEMAPHORE.release()
 
-    evicted_onboarding_rid = None
-    with self.registry_lock:
-      if room_id in self.rooms:
-        room = self.rooms[room_id]
-        room.touch()
-        return {'ok': True, 'room': room, 'is_new': False}
+    # Reserve room_id without holding registry_lock across storage I/O.
+    my_ev = None
+    deadline = time.monotonic() + 10.0
+    while True:
+      wait_ev = None
+      with self.registry_lock:
+        if room_id in self.rooms:
+          room = self.rooms[room_id]
+          room.touch()
+          return {'ok': True, 'room': room, 'is_new': False}
+        wait_ev = self._loading_events.get(room_id)
+        if wait_ev is None:
+          my_ev = threading.Event()
+          self._loading_events[room_id] = my_ev
+          break
+      remaining = deadline - time.monotonic()
+      if remaining <= 0 or not wait_ev.wait(timeout=remaining):
+        return {
+            'ok': False,
+            'error': 'Room unlock timed out. Please try again.',
+            'status': 503,
+        }
 
+    evicted_onboarding_rid = None
+    try:
+      # All storage I/O runs OUTSIDE registry_lock so slow RPCs never block other rooms.
       if hasattr(self.storage, 'read_with_version'):
         initial_blob, initial_version = self.storage.read_with_version(room_id)
       else:
@@ -617,8 +661,10 @@ class RoomManager:
                 'status': 503,
             }
 
-      if len(self.rooms) >= MAX_ACTIVE_ROOMS_RAM:
-        evicted = self._evict_oldest_idle_locked()
+      with self.registry_lock:
+        at_cap = len(self.rooms) >= MAX_ACTIVE_ROOMS_RAM
+      if at_cap:
+        evicted = self._evict_one_idle_room()
         if evicted is None:
           return {
               'ok': False,
@@ -650,7 +696,26 @@ class RoomManager:
           family_store=store,
           is_onboarding=ephemeral_onboarding,
       )
-      self.rooms[room_id] = room
+      with self.registry_lock:
+        if room_id in self.rooms:
+          store.wipe_key()
+          existing_room = self.rooms[room_id]
+          existing_room.touch()
+          return {'ok': True, 'room': existing_room, 'is_new': False}
+        if len(self.rooms) >= MAX_ACTIVE_ROOMS_RAM:
+          store.wipe_key()
+          return {
+              'ok': False,
+              'error': 'Server is at active room capacity. Please try again soon.',
+              'status': 503,
+          }
+        self.rooms[room_id] = room
+    finally:
+      with self.registry_lock:
+        if self._loading_events.get(room_id) is my_ev:
+          del self._loading_events[room_id]
+      if my_ev is not None:
+        my_ev.set()
 
     if evicted_onboarding_rid:
       self._remove_room_file(evicted_onboarding_rid)
@@ -701,13 +766,13 @@ class RoomManager:
     return False
 
   def evict_idle_rooms(self, max_idle_s=ROOM_IDLE_TTL_S):
-    """Evicts inactive rooms from RAM and wipes their encryption keys."""
+    """Flushes dirty persistent rooms, then evicts inactive rooms from RAM."""
     now = time.monotonic()
     evicted = 0
     evicted_onboarding_ids = []
+    candidates = []
     with self.registry_lock:
-      for rid in list(self.rooms.keys()):
-        room = self.rooms[rid]
+      for rid, room in self.rooms.items():
         ttl = (
             min(max_idle_s, ONBOARDING_IDLE_TTL_S)
             if room.is_onboarding
@@ -717,8 +782,34 @@ class RoomManager:
           continue
         if room.bot_worker_running or room.deal_analysis_in_flight_game_id:
           continue
-        del self.rooms[rid]
+        candidates.append((rid, room, ttl))
+
+    for rid, room, ttl in candidates:
+      if not room.is_onboarding:
         with room.lock:
+          if getattr(room.family_store, 'dirty', False):
+            try:
+              room.family_store.flush_if_dirty()
+            except RoomDeletedError:
+              pass
+            except Exception:  # pylint: disable=broad-except
+              # Retain dirty room and encryption key for a future retry.
+              continue
+      with self.registry_lock:
+        if self.rooms.get(rid) is not room:
+          continue
+        with room.lock:
+          if (
+              room.bot_worker_running
+              or room.deal_analysis_in_flight_game_id
+              or (time.monotonic() - room.last_active_at) < ttl
+              or (
+                  not room.is_onboarding
+                  and getattr(room.family_store, 'dirty', False)
+              )
+          ):
+            continue
+          del self.rooms[rid]
           room.deleted = True
           room.family_store.wipe_key()
         if room.is_onboarding:

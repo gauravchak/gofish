@@ -1695,6 +1695,292 @@ class TestFamilyStoreAndElo(unittest.TestCase):
       b1.last_thought = 'changed'
       self.assertEqual(b2.last_thought, '')
 
+  def test_dirty_room_eviction_flushes_or_retains_on_failure(self):
+    import app as web_app
+    from game.crypto_store import FirestoreRoomStorage, StorageConflictError
+
+    class FlakyStorage:
+      def __init__(self):
+        self.docs = {}
+        self.fail_writes = False
+
+      def exists(self, rid):
+        return rid in self.docs
+
+      def read_with_version(self, rid):
+        rec = self.docs.get(rid)
+        return (rec['blob'], rec['version']) if rec else (None, 0)
+
+      def read(self, rid):
+        return self.read_with_version(rid)[0]
+
+      def write(self, rid, payload, expected_version=None):
+        if self.fail_writes:
+          raise ConnectionError('simulated outage')
+        cur = self.docs.get(rid)
+        cur_ver = cur['version'] if cur else 0
+        if expected_version is not None and cur_ver != expected_version:
+          raise StorageConflictError('stale')
+        new_ver = cur_ver + 1
+        self.docs[rid] = {'blob': bytes(payload), 'version': new_ver}
+        return new_ver
+
+      def delete(self, rid):
+        self.docs.pop(rid, None)
+
+      def count(self):
+        return len(self.docs)
+
+    storage = FlakyStorage()
+    orig_rm = web_app.room_manager
+    try:
+      rm = web_app.RoomManager(data_dir='/tmp/unused', pepper=b'p' * 32, storage=storage)
+      web_app.room_manager = rm
+      phrase = 'Two roads diverged in a yellow wood'
+      room = rm.enter_room(phrase, confirm_create=True)['room']
+
+      # Queue a dirty mutation while storage writes fail.
+      storage.fail_writes = True
+      with self.assertRaises(ConnectionError):
+        room.family_store.ensure_player('DirtyPlayer', 'human')
+      self.assertTrue(room.family_store.dirty)
+
+      # Reaper must NOT evict or wipe the key when flushing fails!
+      room.last_active_at -= web_app.ROOM_IDLE_TTL_S + 10.0
+      self.assertEqual(rm.evict_idle_rooms(), 0)
+      self.assertIn(room.room_id, rm.rooms)
+      self.assertIsNotNone(room.family_store._enc_key)
+
+      # Once storage recovers, reaper flushes dirty state and evicts cleanly.
+      storage.fail_writes = False
+      self.assertEqual(rm.evict_idle_rooms(), 1)
+      self.assertNotIn(room.room_id, rm.rooms)
+
+      # Re-entering reloads the flushed DirtyPlayer from storage!
+      reloaded = rm.enter_room(phrase)['room']
+      self.assertIn('DirtyPlayer', reloaded.family_store.data['players'])
+    finally:
+      web_app.room_manager = orig_rm
+
+  def test_two_writer_profile_conflict_merge_preserves_both_matches(self):
+    from game.crypto_store import (
+        EncryptedFamilyStore,
+        FirestoreRoomStorage,
+        StorageConflictError,
+        derive_room_credentials,
+    )
+
+    class _Doc:
+      def __init__(self, col, did):
+        self._col = col
+        self._id = did
+
+      def get(self):
+        data = self._col.docs.get(self._id)
+
+        class _Snap:
+          exists = data is not None
+
+          def to_dict(self_s):
+            return data
+
+        return _Snap()
+
+      def set(self, payload, expected_version=None):
+        cur = self._col.docs.get(self._id)
+        cur_ver = int(cur.get('version', 1)) if cur else 0
+        if expected_version is not None and cur_ver != expected_version:
+          raise StorageConflictError('stale version')
+        self._col.docs[self._id] = dict(payload)
+
+      def delete(self):
+        self._col.docs.pop(self._id, None)
+
+    class _Col:
+      def __init__(self):
+        self.docs = {}
+
+      def document(self, did):
+        return _Doc(self, did)
+
+      def list_documents(self):
+        return list(self.docs.keys())
+
+    class _Client:
+      def __init__(self):
+        self.cols = {}
+
+      def collection(self, name):
+        return self.cols.setdefault(name, _Col())
+
+    storage = FirestoreRoomStorage(collection_name='merge_rooms', client=_Client())
+    rid, key = derive_room_credentials('Two roads diverged in a yellow wood', b'p' * 32)
+    seed = EncryptedFamilyStore(None, rid, key, storage=storage)
+    seed.ensure_player('Alice', 'human')
+    seed.ensure_player('Bob', 'human')
+
+    writer_a = EncryptedFamilyStore(None, rid, key, storage=storage)
+    writer_b = EncryptedFamilyStore(None, rid, key, storage=storage)
+    players = [
+        {'name': 'Alice', 'type': 'human'},
+        {'name': 'Bob', 'type': 'human'},
+    ]
+
+    # Writer A records match gA (Alice wins); Writer B concurrently records gB (Bob wins).
+    writer_a.record_match('gA', players, winner_idx=0)
+    writer_b.record_match('gB', players, winner_idx=1)
+
+    final = EncryptedFamilyStore(None, rid, key, storage=storage)
+    ids = {r['game_id'] for r in final.data['recent_results']}
+    self.assertEqual(ids, {'gA', 'gB'})
+    alice = final.data['players']['Alice']
+    bob = final.data['players']['Bob']
+    self.assertEqual((alice['games'], alice['wins'], alice['losses']), (2, 1, 1))
+    self.assertEqual((bob['games'], bob['wins'], bob['losses']), (2, 1, 1))
+    # Sequential Elo replay conserves total rating exactly at 2000.0 (and Bob gained slightly less than 16 after Alice won first? Actually Bob gained >16 beating higher-rated Alice -> Alice ends < 1000? Check != 1000!).
+    self.assertAlmostEqual(alice['elo'] + bob['elo'], 2000.0, places=1)
+    self.assertNotAlmostEqual(alice['elo'], 1000.0, places=1)
+
+  def test_stale_writer_cannot_resurrect_deleted_room(self):
+    from game.crypto_store import (
+        EncryptedFamilyStore,
+        FirestoreRoomStorage,
+        RoomDeletedError,
+        StorageConflictError,
+        derive_room_credentials,
+    )
+
+    class _Doc:
+      def __init__(self, col, did):
+        self._col = col
+        self._id = did
+
+      def get(self):
+        data = self._col.docs.get(self._id)
+
+        class _Snap:
+          exists = data is not None
+
+          def to_dict(self_s):
+            return data
+
+        return _Snap()
+
+      def set(self, payload, expected_version=None):
+        cur = self._col.docs.get(self._id)
+        cur_ver = int(cur.get('version', 1)) if cur else 0
+        if expected_version is not None and cur_ver != expected_version:
+          raise StorageConflictError('stale version')
+        self._col.docs[self._id] = dict(payload)
+
+      def delete(self):
+        self._col.docs.pop(self._id, None)
+
+    class _Col:
+      def __init__(self):
+        self.docs = {}
+
+      def document(self, did):
+        return _Doc(self, did)
+
+      def list_documents(self):
+        return list(self.docs.keys())
+
+    class _Client:
+      def __init__(self):
+        self.cols = {}
+
+      def collection(self, name):
+        return self.cols.setdefault(name, _Col())
+
+    storage = FirestoreRoomStorage(collection_name='del_rooms', client=_Client())
+    rid, key = derive_room_credentials('Two roads diverged in a yellow wood', b'p' * 32)
+    writer_a = EncryptedFamilyStore(None, rid, key, storage=storage)
+    writer_a.ensure_player('Alice', 'human')
+    self.assertTrue(storage.exists(rid))
+
+    # Another instance deletes the room permanently.
+    storage.delete(rid)
+    self.assertFalse(storage.exists(rid))
+
+    # Stale Writer A must fail with RoomDeletedError and NEVER recreate the doc.
+    with self.assertRaises(RoomDeletedError):
+      writer_a.ensure_player('ZombiePlayer', 'human')
+    self.assertFalse(storage.exists(rid))
+    self.assertTrue(writer_a.deleted_remotely)
+
+  def test_slow_firestore_unlock_does_not_block_other_rooms(self):
+    import threading
+    import time
+    import app as web_app
+    from game.crypto_store import derive_room_credentials
+
+    phrase_a = 'Two roads diverged in a yellow wood'
+    phrase_b = 'Shall I compare thee to a summer day'
+    pepper = b'p' * 32
+    rid_b, _ = derive_room_credentials(phrase_b, pepper)
+
+    entered_b = threading.Event()
+    release_b = threading.Event()
+
+    class BlockingStorage:
+      def __init__(self):
+        self.docs = {}
+
+      def exists(self, rid):
+        return rid in self.docs
+
+      def read_with_version(self, rid):
+        if rid == rid_b:
+          entered_b.set()
+          release_b.wait(timeout=5.0)
+        rec = self.docs.get(rid)
+        return (rec['blob'], rec['version']) if rec else (None, 0)
+
+      def read(self, rid):
+        return self.read_with_version(rid)[0]
+
+      def write(self, rid, payload, expected_version=None):
+        cur = self.docs.get(rid)
+        new_ver = (cur['version'] if cur else 0) + 1
+        self.docs[rid] = {'blob': bytes(payload), 'version': new_ver}
+        return new_ver
+
+      def delete(self, rid):
+        self.docs.pop(rid, None)
+
+      def count(self):
+        return len(self.docs)
+
+    orig_rm = web_app.room_manager
+    try:
+      rm = web_app.RoomManager(data_dir='/tmp/unused', pepper=pepper, storage=BlockingStorage())
+      web_app.room_manager = rm
+      room_a = rm.enter_room(phrase_a, confirm_create=True)['room']
+
+      result_b = {}
+
+      def _load_b():
+        result_b.update(rm.enter_room(phrase_b, confirm_create=True))
+
+      t = threading.Thread(target=_load_b, daemon=True)
+      t.start()
+      self.assertTrue(entered_b.wait(timeout=2.0))
+
+      # While Room B is blocked in slow Firestore I/O, Room A remains instant!
+      t0 = time.monotonic()
+      self.assertIs(rm.get_room(room_a.room_id), room_a)
+      self.assertTrue(rm.enter_room(phrase_a)['ok'])
+      elapsed = time.monotonic() - t0
+      self.assertLess(elapsed, 0.5)
+
+      release_b.set()
+      t.join(timeout=3.0)
+      self.assertTrue(result_b.get('ok'))
+    finally:
+      release_b.set()
+      web_app.room_manager = orig_rm
+
 
 if __name__ == '__main__':
   unittest.main()
