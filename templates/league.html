@@ -352,9 +352,14 @@
             shown_id: currentPuzzle.shown_id,
           }),
         });
-        const data = await res.json();
-        if (!data.ok) {
-          out.innerText = data.error || 'Error asking bot.';
+        let data = {};
+        try {
+          data = await res.json();
+        } catch (e) {
+          data = {};
+        }
+        if (!res.ok || !data.ok) {
+          out.innerText = data.error || (res.status === 429 ? 'Rate limit reached — wait a moment.' : 'Error asking bot.');
           return;
         }
         out.innerHTML = '';

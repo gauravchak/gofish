@@ -71,7 +71,7 @@ class TestPlaywrightE2E(unittest.TestCase):
             page_a.fill('#nameInput', 'Alice')
             page_a.click('#joinBtn')
             page_a.wait_for_function(
-                "document.getElementById('myIdentity').innerText.includes('Alice')"
+                "() => document.getElementById('myIdentity').innerText.includes('Alice')"
             )
             self.assertFalse(page_a.locator('#joinBtn').is_visible())
             self.assertTrue(page_a.locator('#quickPlayBtn').is_visible())
@@ -83,12 +83,12 @@ class TestPlaywrightE2E(unittest.TestCase):
             page_b.click('#enterRoomBtn')
             page_b.locator('#lobbyBox').wait_for(state='visible')
             page_b.wait_for_function(
-                "document.getElementById('lobbyRoster').innerText.includes('Alice')"
+                "() => document.getElementById('lobbyRoster').innerText.includes('Alice')"
             )
             page_b.fill('#nameInput', 'Bob')
             page_b.click('#joinBtn')
             page_b.wait_for_function(
-                "!document.getElementById('startBtn').disabled"
+                "() => !document.getElementById('startBtn').disabled"
             )
             page_b.click('#startBtn')
             page_b.locator('#gameArea').wait_for(state='visible')
@@ -97,7 +97,7 @@ class TestPlaywrightE2E(unittest.TestCase):
             page_a.reload(wait_until='domcontentloaded')
             page_a.locator('#gameArea').wait_for(state='visible')
             page_a.wait_for_function(
-                "document.getElementById('lockedPlayerBadge').innerText.includes('Alice')"
+                "() => document.getElementById('lockedPlayerBadge').innerText.includes('Alice')"
             )
             page_a.locator('#myHandBox').wait_for(state='visible')
 
@@ -107,7 +107,7 @@ class TestPlaywrightE2E(unittest.TestCase):
             page_o.click('#enterRoomBtn')
             page_o.locator('#gameArea').wait_for(state='visible')
             page_o.wait_for_function(
-                "document.getElementById('lockedPlayerBadge').innerText.includes('Observing')"
+                "() => document.getElementById('lockedPlayerBadge').innerText.includes('Observing')"
             )
             self.assertFalse(page_o.locator('#myHandBox').is_visible())
 
@@ -172,7 +172,7 @@ class TestPlaywrightE2E(unittest.TestCase):
             page_b.locator('#lobbyBox').wait_for(state='visible')
             page_b.fill('#nameInput', 'Bob')
             page_b.click('#joinBtn')
-            page_b.wait_for_function("!document.getElementById('startBtn').disabled")
+            page_b.wait_for_function("() => !document.getElementById('startBtn').disabled")
             page_b.click('#startBtn')
             page_a.locator('#gameArea').wait_for(state='visible')
             page_b.locator('#gameArea').wait_for(state='visible')
@@ -188,7 +188,7 @@ class TestPlaywrightE2E(unittest.TestCase):
             # Draw Hidden -> advice resets for DISCARD, then Phone a Friend shows 7-card ranking!
             page_a.click('.card.deck')
             page_a.wait_for_function(
-                "document.getElementById('coachAdviceBox').style.display === 'none'"
+                "() => document.getElementById('coachAdviceBox').style.display === 'none'"
             )
             page_a.click('#phoneFriendBtn')
             page_a.locator('#coachAdviceBox').wait_for(state='visible')
@@ -202,7 +202,7 @@ class TestPlaywrightE2E(unittest.TestCase):
             self.assertEqual(page_b.inner_text('#chatUnreadBadge'), '1')
             page_b.click('#tabChatBtn')
             page_b.wait_for_function(
-                "document.getElementById('chatMessages').innerText.includes('Good luck!')"
+                "() => document.getElementById('chatMessages').innerText.includes('Good luck!')"
             )
             page_a.click('#tabGameBtn')
             page_b.click('#tabGameBtn')
@@ -279,7 +279,7 @@ class TestPlaywrightE2E(unittest.TestCase):
             # Step 1: Random passphrase auto-generated.
             page.click('#tourActions button:has-text("Start Tour")')
             page.wait_for_function(
-                "document.getElementById('phraseInput').value.trim().length >= 20"
+                "() => document.getElementById('phraseInput').value.trim().length >= 20"
             )
             page.click('#tourActions button:has-text("Next")')
 
@@ -292,23 +292,23 @@ class TestPlaywrightE2E(unittest.TestCase):
             page.locator('#lobbyBox').wait_for(state='visible')
             page.locator('#onboardingRoomBadge').wait_for(state='visible')
             page.wait_for_function(
-                "document.getElementById('tourTitle').innerText.includes('Welcome to the Family Lobby')"
+                "() => document.getElementById('tourTitle').innerText.includes('Welcome to the Family Lobby')"
             )
             self.assertEqual(page.inner_text('#tourStepBadge').upper(), 'STEP 3 OF 6')
             self.assertEqual(page.input_value('#nameInput'), 'Guest')
             self.assertFalse(page.locator('#datasetBadge').is_visible())
             room_id = page.evaluate("fetch('/state').then(r => r.json()).then(d => d.room_id)")
             enc_files = glob.glob(os.path.join(tmpdir, 'families', '*.json.enc'))
-            self.assertEqual(len(enc_files), 1)
+            self.assertEqual(len(enc_files), 0)
 
             # Step 3: Quick Play Solo -> Goal -> Draw -> Discard -> Companion Bar.
             page.click('#quickPlayBtn')
             page.locator('#gameArea').wait_for(state='visible')
             page.wait_for_function(
-                "document.getElementById('gamePlayersBar').innerText.includes('Random Bot')"
+                "() => document.getElementById('gamePlayersBar').innerText.includes('Random Bot')"
             )
             page.wait_for_function(
-                "document.getElementById('tourTitle').innerText.includes('Two Sets of 3')"
+                "() => document.getElementById('tourTitle').innerText.includes('Two Sets of 3')"
             )
             goal_overlap = page.evaluate("""() => {
               const c = document.getElementById('tourCard').getBoundingClientRect();
@@ -318,11 +318,11 @@ class TestPlaywrightE2E(unittest.TestCase):
             self.assertFalse(goal_overlap)
             page.click('#tourActions button:has-text("Got it")')
             page.wait_for_function(
-                "document.getElementById('tourTitle').innerText.includes('Draw 1 Card')"
+                "() => document.getElementById('tourTitle').innerText.includes('Draw 1 Card')"
             )
             page.click('#hiddenDeckCard')
             page.wait_for_function(
-                "document.getElementById('tourTitle').innerText.includes('Put 1 Card Down')"
+                "() => document.getElementById('tourTitle').innerText.includes('Put 1 Card Down')"
             )
             page.locator('#hand .card:not(.card-locked)').first.click()
             page.locator('#tourMiniBar').wait_for(state='visible')

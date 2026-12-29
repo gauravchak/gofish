@@ -121,9 +121,12 @@ class GameEngine:
       }
 
     if self.family_store is not None and (clean_name or player_type.startswith('bot:')):
-      display_name = self.family_store.ensure_player(
-          display_name, player_type=player_type, initial_elo=initial_elo
-      )
+      try:
+        display_name = self.family_store.ensure_player(
+            display_name, player_type=player_type, initial_elo=initial_elo
+        )
+      except ValueError as exc:
+        return {'ok': False, 'error': str(exc)}
 
     self.players.append({
         'id': client_id,
@@ -302,6 +305,7 @@ class GameEngine:
     if (
         not self.started
         or player_idx is None
+        or isinstance(idx, bool)
         or not isinstance(idx, int)
         or not (0 <= idx < len(self.hands[player_idx]))
     ):
@@ -586,7 +590,7 @@ class GameEngine:
         'player_names': [p['name'] for p in self.players],
         'players': [
             {
-                'id': p['id'],
+                'id': p['id'] if p['type'].startswith('bot:') else None,
                 'name': p['name'],
                 'type': p['type'],
                 'is_bot': p['type'].startswith('bot:'),

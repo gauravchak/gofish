@@ -441,6 +441,9 @@
           </div>
           <div id="confirmCreateBox" style="display: none; margin-top: 14px; padding: 12px; border-radius: 10px; background: rgba(255, 209, 102, 0.14); border: 1px solid rgba(255, 209, 102, 0.45);">
             <div style="font-size: 15px; color: #ffd166; margin-bottom: 10px;">New phrase — create a new family room?</div>
+            <div id="inviteCodeWrap" style="display: none; margin-bottom: 10px;">
+              <input id="inviteCodeInput" type="text" autocomplete="off" placeholder="Enter invite code" style="width: 100%; max-width: 240px; padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.3); background: rgba(0,0,0,0.35); color: #fff; font-size: 14px;">
+            </div>
             <button type="button" id="confirmCreateBtn" class="btn-green" style="font-size: 15px; padding: 10px 16px;" onclick="submitEnterRoom(true)">Create Room</button>
             <button type="button" class="btn-red" style="font-size: 15px; padding: 10px 16px;" onclick="document.getElementById('confirmCreateBox').style.display='none'">Cancel</button>
           </div>
@@ -1029,9 +1032,14 @@
           headers: {'Content-Type': 'application/json'},
           body: JSON.stringify({text: clean, kind})
         });
-        const result = await res.json();
-        if (!result.ok) {
-          showChatError(result.error || 'Could not send message.');
+        let result = {};
+        try {
+          result = await res.json();
+        } catch (e) {
+          result = {};
+        }
+        if (!res.ok || !result.ok) {
+          showChatError(result.error || (res.status === 429 ? 'Slow down — too many messages.' : 'Could not send message.'));
           return;
         }
         if (kind === 'text') {
@@ -1203,12 +1211,24 @@
           headers: {'Content-Type': 'application/json'},
           body: JSON.stringify(body)
         });
-        const result = await res.json();
-        const errMsg = (!result.ok && result.error) ? result.error : '';
+        let result = {};
+        try {
+          result = await res.json();
+        } catch (e) {
+          result = {};
+        }
+        const errMsg = (!res.ok || !result.ok)
+          ? (result.error || (res.status === 429 ? 'Too many requests — slow down.' : (res.status === 503 ? 'Server busy — try again shortly.' : 'Request failed.')))
+          : '';
         const hintEl = document.getElementById('actionHint');
         if (hintEl) hintEl.innerText = errMsg;
         const lobbyHintEl = document.getElementById('lobbyHint');
         if (lobbyHintEl) lobbyHintEl.innerText = errMsg;
+      } catch (e) {
+        const hintEl = document.getElementById('actionHint');
+        if (hintEl) hintEl.innerText = 'Network error — please try again.';
+        const lobbyHintEl = document.getElementById('lobbyHint');
+        if (lobbyHintEl) lobbyHintEl.innerText = 'Network error — please try again.';
       } finally {
         isSubmitting = false;
       }
@@ -1352,12 +1372,24 @@
         btn.innerText = '⏳ Replaying deal with bots...';
       }
       try {
-        const res = await fetch('/api/analyze_deal' + queryStr, {method: 'POST'});
-        const result = await res.json();
+        const res = await fetch('/api/analyze_deal' + queryStr, {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: '{}'
+        });
+        let result = {};
+        try {
+          result = await res.json();
+        } catch (e) {
+          result = {};
+        }
         if (result.ok && result.analysis) {
           renderDealAnalysis(result.analysis);
-        } else if (result.error) {
-          document.getElementById('actionHint').innerText = result.error;
+        } else if (result.ok && result.pending) {
+          document.getElementById('actionHint').innerText = '⏳ Analysis queued — results will appear shortly.';
+        } else if (result.error || !res.ok) {
+          document.getElementById('actionHint').innerText =
+            result.error || (res.status === 503 ? 'Analysis queue full — try again shortly.' : 'Could not analyze deal.');
         }
       } finally {
         isAnalyzingDeal = false;
@@ -1717,11 +1749,16 @@
           headers: {'Content-Type': 'application/json'},
           body: JSON.stringify({bot_key: botKey})
         });
-        const data = await res.json();
+        let data = {};
+        try {
+          data = await res.json();
+        } catch (e) {
+          data = {};
+        }
         box.style.display = 'block';
         box.innerHTML = '';
-        if (!data.ok) {
-          box.innerText = data.error || 'Could not get bot advice.';
+        if (!res.ok || !data.ok) {
+          box.innerText = data.error || (res.status === 429 ? 'Coach rate limit reached — wait a moment.' : 'Could not get bot advice.');
           return;
         }
         const head = document.createElement('div');
@@ -1944,7 +1981,11 @@
         isOnboardingRoom = false;
         try { localStorage.removeItem(SAVED_PHRASE_KEY); } catch (e) {}
         try {
-          await fetch('/api/end_onboarding', {method: 'POST'});
+          await fetch('/api/end_onboarding', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: '{}'
+          });
         } catch (e) {}
         const inp = document.getElementById('phraseInput');
         if (inp) inp.value = '';
@@ -1965,8 +2006,25 @@
 
     async function keepOnboardingRoom() {
       try {
-        await fetch('/api/keep_onboarding_room', {method: 'POST'});
-      } catch (e) {}
+        const inviteEl = document.getElementById('inviteCodeInput');
+        const payload = (inviteEl && inviteEl.value.trim())
+          ? {invite_code: inviteEl.value.trim()}
+          : {};
+        const res = await fetch('/api/keep_onboarding_room', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify(payload)
+        });
+        let data = {};
+        try { data = await res.json(); } catch (e) { data = {}; }
+        if (!res.ok || !data.ok) {
+          const hintEl = document.getElementById('actionHint');
+          if (hintEl) hintEl.innerText = data.error || 'Could not save room.';
+          return;
+        }
+      } catch (e) {
+        return;
+      }
       isOnboardingRoom = false;
       document.getElementById('onboardingRoomBadge').hidden = true;
       tourState = {active: false, step: null, phrase: '', createdRoom: false, completedGameId: '', prefilledName: false};
@@ -2302,9 +2360,26 @@
       requestAnimationFrame(() => syncTourPosition(currentTourTargetId, currentTourCenterWhenNone));
     }
 
+    let pollTimer = null;
+    function stopPolling() {
+      if (pollTimer !== null) {
+        clearTimeout(pollTimer);
+        pollTimer = null;
+      }
+    }
+    function scheduleNextPoll(delayMs) {
+      stopPolling();
+      if (!isRoomUnlocked || document.hidden) return;
+      pollTimer = setTimeout(() => {
+        pollTimer = null;
+        if (isRoomUnlocked && !document.hidden) refresh();
+      }, delayMs);
+    }
+
     function showGate(msg = '') {
       isRoomUnlocked = false;
       isOnboardingRoom = false;
+      stopPolling();
       document.body.classList.add('gate-locked');
       document.querySelectorAll('.confetti-layer').forEach((el) => el.remove());
       document.getElementById('gateBox').style.display = 'block';
@@ -2325,6 +2400,8 @@
       document.body.classList.remove('gate-locked');
       document.getElementById('gateBox').style.display = 'none';
       document.getElementById('confirmCreateBox').style.display = 'none';
+      const invWrap = document.getElementById('inviteCodeWrap');
+      if (invWrap) invWrap.style.display = 'none';
       document.getElementById('familyRoomBar').style.display = 'flex';
       clearGateNotice();
     }
@@ -2334,18 +2411,30 @@
       hintEl.innerText = '';
       clearGateNotice();
       try {
+        const reqBody = {
+          phrase,
+          confirm_create: Boolean(confirmCreate),
+          onboarding: Boolean(onboarding),
+        };
+        if (confirmCreate) {
+          const invEl = document.getElementById('inviteCodeInput');
+          if (invEl && invEl.value.trim()) reqBody.invite_code = invEl.value.trim();
+        }
         const res = await fetch('/api/enter_room', {
           method: 'POST',
           headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({
-            phrase,
-            confirm_create: Boolean(confirmCreate),
-            onboarding: Boolean(onboarding),
-          })
+          body: JSON.stringify(reqBody)
         });
-        const data = await res.json();
+        let data = {};
+        try {
+          data = await res.json();
+        } catch (e) {
+          data = {};
+        }
         if (data.needs_confirm) {
           document.getElementById('confirmCreateBox').style.display = 'block';
+          const invWrap = document.getElementById('inviteCodeWrap');
+          if (invWrap) invWrap.style.display = data.invite_required ? 'block' : 'none';
           if (tourState.active) {
             tourState.step = 'confirm_create';
             saveTourState();
@@ -2353,8 +2442,8 @@
           }
           return false;
         }
-        if (!data.ok) {
-          hintEl.innerText = data.error || 'Could not open family room.';
+        if (!res.ok || !data.ok) {
+          hintEl.innerText = data.error || (res.status === 429 ? 'Too many attempts — wait a minute.' : (res.status === 503 ? 'Server busy — try again shortly.' : 'Could not open family room.'));
           return false;
         }
         activePhrase = phrase;
@@ -2398,7 +2487,11 @@
       saveTourState();
       hideTourUI();
       try { localStorage.removeItem(SAVED_PHRASE_KEY); } catch (e) {}
-      await fetch('/api/leave_room', {method: 'POST'});
+      await fetch('/api/leave_room', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: '{}'
+      });
       document.getElementById('phraseInput').value = '';
       updatePhraseCount();
       showGate();
@@ -2408,17 +2501,29 @@
     }
 
     async function refresh() {
-      if (isRefreshing) return;
+      if (isRefreshing || !isRoomUnlocked || document.hidden) return;
       isRefreshing = true;
       const myEpoch = stateEpoch;
+      let nextDelayMs = 1500;
       try {
         const res = await fetch('/state');
-        const data = await res.json();
+        if (res.status === 429 || res.status === 503) {
+          nextDelayMs = 3000;
+          return;
+        }
+        let data = {};
+        try {
+          data = await res.json();
+        } catch (e) {
+          nextDelayMs = 3000;
+          return;
+        }
         if (myEpoch !== stateEpoch) return;
         if (res.status === 401 || data.locked) {
           showGate();
           return;
         }
+        nextDelayMs = (data.started && !data.winner) ? 750 : 1500;
         if (!isRoomUnlocked) hideGate();
         isOnboardingRoom = Boolean(data.is_onboarding);
         document.getElementById('onboardingRoomBadge').hidden = !isOnboardingRoom;
@@ -2807,6 +2912,7 @@
         renderTour(data);
       } finally {
         isRefreshing = false;
+        scheduleNextPoll(nextDelayMs);
       }
     }
 
@@ -2846,8 +2952,15 @@
       }
     });
 
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        stopPolling();
+      } else if (isRoomUnlocked) {
+        refresh();
+      }
+    });
+
     syncSoundButton();
-    setInterval(refresh, 750);
     initApp();
   </script>
 </body>

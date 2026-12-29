@@ -23,6 +23,7 @@ import tempfile
 
 DEFAULT_ELO = 1000.0
 DEFAULT_K_FACTOR = 32.0
+DEFAULT_MAX_PLAYERS = 32
 
 
 def expected_score(rating_a, rating_b):
@@ -38,10 +39,12 @@ class FamilyStore:
       path='family.json',
       initial_elo=DEFAULT_ELO,
       k_factor=DEFAULT_K_FACTOR,
+      max_players=None,
   ):
     self.path = path
     self.initial_elo = float(initial_elo)
     self.k_factor = float(k_factor)
+    self.max_players = max_players
     self.data = self._load()
 
   def _empty_data(self):
@@ -106,6 +109,20 @@ class FamilyStore:
       return round(float(self.data['players'][canonical].get('elo', self.initial_elo)), 1)
     return round(self.initial_elo, 1)
 
+  def can_add_player(self, name, player_type='human'):
+    """Returns True if adding/ensuring this player is within max_players cap."""
+    if self.max_players is None or str(player_type).startswith('bot:'):
+      return True
+    canonical = self.resolve_name(name)
+    if not canonical or canonical in self.data['players']:
+      return True
+    human_count = sum(
+        1
+        for p in self.data['players'].values()
+        if not str(p.get('type', 'human')).startswith('bot:')
+    )
+    return human_count < self.max_players
+
   def ensure_player(self, name, player_type='human', initial_elo=None, save=True):
     """Finds or creates a player profile and returns its canonical name."""
     canonical = self.resolve_name(name)
@@ -115,6 +132,10 @@ class FamilyStore:
     now = datetime.now(timezone.utc).isoformat()
     starting_elo = self.initial_elo if initial_elo is None else float(initial_elo)
     if canonical not in players:
+      if not self.can_add_player(canonical, player_type=player_type):
+        raise ValueError(
+            f'This family room has reached the maximum of {self.max_players} saved players.'
+        )
       players[canonical] = {
           'name': canonical,
           'type': player_type,

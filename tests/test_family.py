@@ -786,7 +786,7 @@ class TestFamilyStoreAndElo(unittest.TestCase):
         onb_id = onb_state['room_id']
         onb_path = room_file_path(web_app.room_manager.families_dir, onb_id)
         self.assertTrue(onb_state['is_onboarding'])
-        self.assertTrue(os.path.exists(onb_path))
+        self.assertFalse(os.path.exists(onb_path))
 
         self.assertTrue(
             c_onb.post('/quick_play', json={'name': 'Guest', 'bot_key': 'random'}).get_json()['ok']
@@ -855,6 +855,370 @@ class TestFamilyStoreAndElo(unittest.TestCase):
         self.assertEqual(s2['players'][1]['type'], 'bot:heuristic')
       finally:
         web_app.room_manager = orig_rm
+
+  def test_security_headers_csrf_415_413_and_healthz(self):
+    import app as web_app
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+      orig_rm = web_app.room_manager
+      try:
+        web_app.room_manager = web_app.RoomManager(data_dir=tmpdir)
+        c = web_app.app.test_client()
+
+        hz = c.get('/healthz')
+        self.assertEqual(hz.status_code, 200)
+        self.assertTrue(hz.get_json()['ok'])
+        self.assertEqual(hz.headers.get('X-Content-Type-Options'), 'nosniff')
+        self.assertEqual(hz.headers.get('X-Frame-Options'), 'DENY')
+        self.assertEqual(hz.headers.get('Referrer-Policy'), 'no-referrer')
+        self.assertIn('Permissions-Policy', hz.headers)
+        self.assertIn("default-src 'self'", hz.headers.get('Content-Security-Policy', ''))
+
+        # Cross-origin CSRF checks -> 403
+        self.assertEqual(
+            c.post(
+                '/api/enter_room',
+                json={'phrase': 'Two roads diverged in a yellow wood'},
+                headers={'Sec-Fetch-Site': 'cross-site'},
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            c.post(
+                '/api/enter_room',
+                json={'phrase': 'Two roads diverged in a yellow wood'},
+                headers={'Origin': 'https://evil.example'},
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            c.post(
+                '/api/enter_room',
+                json={'phrase': 'Two roads diverged in a yellow wood'},
+                headers={'Referer': 'https://evil.example/page'},
+            ).status_code,
+            403,
+        )
+
+        # Non-JSON POST with body -> 415
+        self.assertEqual(
+            c.post('/api/enter_room', data='phrase=abc', content_type='text/plain').status_code,
+            415,
+        )
+
+        # Oversized body (> 16 KB) -> 413
+        big_payload = '{"phrase": "' + ('a' * 20000) + '"}'
+        self.assertEqual(
+            c.post('/api/enter_room', data=big_payload, content_type='application/json').status_code,
+            413,
+        )
+      finally:
+        web_app.room_manager = orig_rm
+
+  def test_rate_limiter_passphrase_max_create_cap_and_max_players(self):
+    import app as web_app
+    from game.crypto_store import MAX_PASSPHRASE_LEN, validate_passphrase
+    from game.family import FamilyStore
+
+    # Bounded RateLimiter evicts oldest keys at max_keys.
+    rl = web_app.RateLimiter(max_requests=2, window_s=60.0, max_keys=2)
+    self.assertTrue(rl.allow('ip1'))
+    self.assertTrue(rl.allow('ip1'))
+    self.assertFalse(rl.allow('ip1'))
+    self.assertTrue(rl.allow('ip2'))
+    self.assertTrue(rl.allow('ip3'))
+    self.assertEqual(len(rl), 2)
+
+    # Passphrase max length enforced cleanly before splitting.
+    self.assertFalse(validate_passphrase('a ' * 400)[0])
+    self.assertFalse(validate_passphrase('abcdefghij' * 15)[0])
+    self.assertTrue(validate_passphrase('a' + 'bcdefghij' * 5)[0])
+    self.assertLessEqual(MAX_PASSPHRASE_LEN, 128)
+
+    # FamilyStore max_players cap enforced for humans (bots exempt).
+    with tempfile.TemporaryDirectory() as tmpdir:
+      store = FamilyStore(path=os.path.join(tmpdir, 'fam.json'), max_players=2)
+      store.ensure_player('Alice', 'human')
+      store.ensure_player('Bob', 'human')
+      store.ensure_player('Bot', 'bot:random')
+      with self.assertRaises(ValueError):
+        store.ensure_player('Charlie', 'human')
+      # Re-ensuring existing player succeeds.
+      self.assertEqual(store.ensure_player('Alice', 'human'), 'Alice')
+
+      # CREATE_ROOM_RATE_LIMIT_MAX enforced per IP.
+      orig_rm = web_app.room_manager
+      try:
+        rm = web_app.RoomManager(data_dir=tmpdir)
+        web_app.room_manager = rm
+        phrases = [
+            'Two roads diverged in a yellow wood',
+            'Shall I compare thee to a summer day',
+            'I wandered lonely as a golden cloud',
+            'Hope is the thing with bright feathers',
+        ]
+        for p in phrases[: web_app.CREATE_ROOM_RATE_LIMIT_MAX]:
+          res = rm.enter_room(p, confirm_create=True, client_ip='1.2.3.4')
+          self.assertTrue(res['ok'])
+        blocked = rm.enter_room(phrases[3], confirm_create=True, client_ip='1.2.3.4')
+        self.assertFalse(blocked['ok'])
+        self.assertEqual(blocked['status'], 429)
+      finally:
+        web_app.room_manager = orig_rm
+
+  def test_invite_code_required_when_configured(self):
+    import app as web_app
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+      orig_rm = web_app.room_manager
+      orig_code = os.environ.get('GOFISH_CREATE_ROOM_CODE')
+      os.environ['GOFISH_CREATE_ROOM_CODE'] = 'family-secret-42'
+      try:
+        web_app.room_manager = web_app.RoomManager(data_dir=tmpdir)
+        c = web_app.app.test_client()
+        phrase = 'Two roads diverged in a yellow wood'
+
+        confirm = c.post('/api/enter_room', json={'phrase': phrase, 'confirm_create': False})
+        self.assertEqual(confirm.status_code, 200)
+        self.assertTrue(confirm.get_json()['needs_confirm'])
+        self.assertTrue(confirm.get_json()['invite_required'])
+
+        bad = c.post(
+            '/api/enter_room',
+            json={'phrase': phrase, 'confirm_create': True, 'invite_code': 'wrong'},
+        )
+        self.assertEqual(bad.status_code, 403)
+
+        ok = c.post(
+            '/api/enter_room',
+            json={'phrase': phrase, 'confirm_create': True, 'invite_code': 'family-secret-42'},
+        )
+        self.assertEqual(ok.status_code, 200)
+        self.assertTrue(ok.get_json()['ok'])
+
+        # Onboarding room can start without code, but keeping it requires code.
+        c2 = web_app.app.test_client()
+        onb_phrase = 'bright cedar comet harbor meadow'
+        self.assertEqual(
+            c2.post(
+                '/api/enter_room',
+                json={'phrase': onb_phrase, 'confirm_create': True, 'onboarding': True},
+            ).status_code,
+            200,
+        )
+        self.assertEqual(c2.post('/api/keep_onboarding_room', json={}).status_code, 403)
+        self.assertEqual(
+            c2.post('/api/keep_onboarding_room', json={'invite_code': 'family-secret-42'}).status_code,
+            200,
+        )
+      finally:
+        web_app.room_manager = orig_rm
+        if orig_code is None:
+          os.environ.pop('GOFISH_CREATE_ROOM_CODE', None)
+        else:
+          os.environ['GOFISH_CREATE_ROOM_CODE'] = orig_code
+
+  def test_ask_bot_validation_and_rate_limit(self):
+    import app as web_app
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+      orig_rm = web_app.room_manager
+      try:
+        web_app.room_manager = web_app.RoomManager(data_dir=tmpdir)
+        c = web_app.app.test_client()
+
+        # Invalid card IDs (bool, string, out of range, duplicate) -> 400
+        self.assertEqual(
+            c.post('/api/ask_bot', json={'bot_key': 'heuristic', 'hand_ids': [True, 1, 2, 3, 4, 5], 'shown_id': 6}).status_code,
+            400,
+        )
+        self.assertEqual(
+            c.post('/api/ask_bot', json={'bot_key': 'heuristic', 'hand_ids': ['0', 1, 2, 3, 4, 5], 'shown_id': 6}).status_code,
+            400,
+        )
+        self.assertEqual(
+            c.post('/api/ask_bot', json={'bot_key': 'heuristic', 'hand_ids': [0, 1, 2, 3, 4, 5], 'shown_id': 5}).status_code,
+            400,
+        )
+
+        # Remaining burst calls succeed until ASK_BOT_RATE_LIMIT_MAX is hit -> 429.
+        remaining = web_app.ASK_BOT_RATE_LIMIT_MAX - 3
+        for _ in range(remaining):
+          r = c.post(
+              '/api/ask_bot',
+              json={'bot_key': 'heuristic', 'hand_ids': [0, 1, 2, 3, 4, 5], 'shown_id': 6},
+          )
+          self.assertEqual(r.status_code, 200)
+          self.assertTrue(r.get_json()['ok'])
+        blocked = c.post(
+            '/api/ask_bot',
+            json={'bot_key': 'heuristic', 'hand_ids': [0, 1, 2, 3, 4, 5], 'shown_id': 6},
+        )
+        self.assertEqual(blocked.status_code, 429)
+      finally:
+        web_app.room_manager = orig_rm
+
+  def test_phone_a_friend_step_cap_and_bot_speed_arena_guard(self):
+    import app as web_app
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+      orig_rm = web_app.room_manager
+      try:
+        web_app.room_manager = web_app.RoomManager(data_dir=tmpdir)
+        c1 = web_app.app.test_client()
+        c2 = web_app.app.test_client()
+        phrase = 'Two roads diverged in a yellow wood'
+        c1.post('/api/enter_room', json={'phrase': phrase, 'confirm_create': True})
+        c2.post('/api/enter_room', json={'phrase': phrase})
+        c1.post('/join', json={'name': 'Alice'})
+        c2.post('/join', json={'name': 'Bob'})
+        c1.post('/start')
+
+        # First call on step 0 succeeds; duplicate call on same step -> 429.
+        self.assertEqual(
+            c1.post('/api/phone_a_friend', json={'bot_key': 'heuristic'}).status_code, 200
+        )
+        self.assertEqual(
+            c1.post('/api/phone_a_friend', json={'bot_key': 'heuristic'}).status_code, 429
+        )
+        # Advancing to step 1 (after drawing) allows another coach tip.
+        self.assertTrue(c1.post('/draw', json={'source': 'T'}).get_json()['ok'])
+        self.assertEqual(
+            c1.post('/api/phone_a_friend', json={'bot_key': 'heuristic'}).status_code, 200
+        )
+
+        # All-bot arena rejects 'fast' via /bot_speed.
+        c3 = web_app.app.test_client()
+        c3.post('/api/enter_room', json={'phrase': 'Shall I compare thee to a summer day', 'confirm_create': True})
+        c3.post('/add_bot', json={'bot_key': 'random'})
+        c3.post('/add_bot', json={'bot_key': 'heuristic'})
+        self.assertEqual(c3.post('/bot_speed', json={'speed': 'fast'}).status_code, 400)
+        self.assertEqual(c3.post('/bot_speed', json={'speed': 'normal'}).status_code, 200)
+      finally:
+        web_app.room_manager = orig_rm
+
+  def test_async_analyze_deal_returns_202_then_200_cached(self):
+    import time
+    import app as web_app
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+      orig_rm = web_app.room_manager
+      try:
+        web_app.room_manager = web_app.RoomManager(data_dir=tmpdir)
+        c1 = web_app.app.test_client()
+        phrase = 'Two roads diverged in a yellow wood'
+        c1.post('/api/enter_room', json={'phrase': phrase, 'confirm_create': True})
+        c1.post('/join', json={'name': 'Alice'})
+        c1.post('/add_bot', json={'bot_key': 'random'})
+        c1.post('/start')
+        room_id = c1.get('/state').get_json()['room_id']
+        room = web_app.room_manager.get_room(room_id)
+        with room.lock:
+          room.engine.winner = 'Alice'
+          room.engine.winner_idx = 0
+
+        res = c1.post('/api/analyze_deal', json={})
+        self.assertEqual(res.status_code, 202)
+        self.assertTrue(res.get_json()['pending'])
+
+        # Wait briefly for async executor to finish and verify 200 cached.
+        deadline = time.monotonic() + 5.0
+        cached = None
+        while time.monotonic() < deadline:
+          with room.lock:
+            if room.last_deal_analysis is not None:
+              cached = room.last_deal_analysis
+              break
+          time.sleep(0.05)
+        self.assertIsNotNone(cached)
+        res2 = c1.post('/api/analyze_deal', json={})
+        self.assertEqual(res2.status_code, 200)
+        self.assertEqual(res2.get_json()['analysis']['game_id'], room.engine.game_id)
+      finally:
+        web_app.room_manager = orig_rm
+
+  def test_firestore_room_storage_encrypted_blob_roundtrip(self):
+    from game.crypto_store import (
+        EncryptedFamilyStore,
+        FirestoreRoomStorage,
+        derive_room_credentials,
+    )
+
+    class FakeSnap:
+      def __init__(self, data):
+        self.exists = data is not None
+        self._data = data
+
+      def to_dict(self):
+        return self._data
+
+    class FakeDoc:
+      def __init__(self, store, doc_id):
+        self._store = store
+        self._id = doc_id
+
+      def get(self):
+        return FakeSnap(self._store.get(self._id))
+
+      def set(self, payload):
+        self._store[self._id] = dict(payload)
+
+      def delete(self):
+        self._store.pop(self._id, None)
+
+    class FakeCollection:
+      def __init__(self):
+        self.docs = {}
+
+      def document(self, doc_id):
+        return FakeDoc(self.docs, doc_id)
+
+      def list_documents(self):
+        return list(self.docs.keys())
+
+    class FakeClient:
+      def __init__(self):
+        self.cols = {}
+
+      def collection(self, name):
+        return self.cols.setdefault(name, FakeCollection())
+
+    fake_client = FakeClient()
+    storage = FirestoreRoomStorage(collection_name='test_rooms', client=fake_client)
+    rid, key = derive_room_credentials('Two roads diverged in a yellow wood', b'p' * 32)
+    store = EncryptedFamilyStore(None, rid, key, storage=storage)
+    store.ensure_player('AliceSecretName', 'human')
+
+    raw_doc = fake_client.cols['test_rooms'].docs[rid]
+    self.assertTrue(raw_doc['blob'].startswith(b'GF1\x00'))
+    self.assertNotIn(b'AliceSecretName', raw_doc['blob'])
+    self.assertEqual(storage.count(), 1)
+
+    reloaded = EncryptedFamilyStore(None, rid, key, storage=storage)
+    self.assertIn('AliceSecretName', reloaded.data['players'])
+    storage.delete(rid)
+    self.assertFalse(storage.exists(rid))
+    self.assertEqual(storage.count(), 0)
+
+  def test_bot_model_caching_and_masked_human_ids(self):
+    from bots import HAS_TORCH, clear_bot_cache, create_bot
+
+    eng = GameEngine()
+    eng.join_player('secret-device-id-123', 'Alice', 'human')
+    eng.join_player('bot:1', 'Bot', 'bot:random')
+    ui = eng.get_ui_state('secret-device-id-123')
+    self.assertIsNone(ui['players'][0]['id'])
+    self.assertEqual(ui['players'][1]['id'], 'bot:1')
+
+    if HAS_TORCH:
+      clear_bot_cache()
+      b1 = create_bot('rl_td_value')
+      b2 = create_bot('rl_td_value')
+      self.assertIsNot(b1, b2)
+      self.assertIs(b1.net, b2.net)
+      self.assertFalse(b1.net.training)
+      b1.last_thought = 'changed'
+      self.assertEqual(b2.last_thought, '')
 
 
 if __name__ == '__main__':
